@@ -1,43 +1,96 @@
 # Indian Stock Intelligence
 
-NSE/BSE-oriented stock research and monitoring application. Mutual-fund portfolio management is intentionally excluded from this phase.
+NSE/BSE stock research dashboard with Intraday and Swing scanners. It ranks
+evidence into **BUY / ACCUMULATE / SELL / WATCH / NO_TRADE** with an entry
+zone, stop-loss and two targets, and explains every call. It is read-only:
+it never places orders and never promises returns. Mutual funds are out of
+scope for this phase.
 
-## Included
-- Streamlit live-monitoring dashboard
-- Intraday and swing scanners
-- BUY / SELL / WATCH signals and NO-TRADE-safe architecture
-- Entry zone, stop-loss and two targets
-- VWAP, EMA9/EMA21, RSI, ATR, relative volume and breakout logic
-- Liquid-stock starter universe
-- Global market snapshot (US, Asia, crude, gold, USD/INR)
-- Google News RSS context and basic headline classification
-- Replaceable data-provider architecture for broker/API integration
-- FastAPI foundation
-- Signal evaluation diagnostics
-- Automated tests and GitHub Actions CI
+## What it does
 
-## Run locally (Windows PowerShell)
+1. **Universe**: pulls the INDstocks instrument master, keeps real common
+   stock (drops ETFs, bonds, G-secs, SME and test symbols) and ranks by
+   today's traded value.
+   * `NSE` or `BSE`: top N on that exchange.
+   * `NSE+BSE`: NSE leaders plus **BSE-only** companies (no NSE listing by
+     ISIN) that traded at least ₹2 crore today and moved at least 3%
+     high-to-low (both adjustable). Dual-listed names are scanned once.
+   * Intraday skips trade-to-trade groups (NSE `BE`, BSE `T`/`XT`/`Z`) because
+     they are delivery-only.
+2. **Candles**: 15-minute (Intraday) or daily (Swing), fetched 4 at a time with
+   request pacing, retries/backoff and caching. The still-forming candle is
+   ignored by default.
+3. **Indicators**: EMA 9/21/50, RSI 14, ATR 14, VWAP that resets each IST
+   session, time-of-day relative volume, 20-bar return and breakout levels
+   (shifted, no look-ahead).
+4. **One signal engine** (`app/signals/engine.py`) used by the dashboard, the
+   API and the tests:
+   * Score = technicals 55% + relative strength vs NIFTY 15% + sector breadth
+     15% + market regime 10% + stock news 5%. Missing inputs are listed and
+     dropped from the weighting, never guessed.
+   * BUY/SELL need trend alignment and above-normal volume.
+   * Market regime (NIFTY change, India VIX, NIFTY vs 20-day EMA) gates trades:
+     HIGH_RISK -> NO_TRADE; bearish markets block weak longs; bullish markets
+     block shorts.
+   * Stocks locked at the upper/lower circuit -> NO_TRADE.
+   * Entry, stop-loss and targets are ATR-based, directional, and the
+     risk/reward is computed.
+5. **Dashboard**: signals table, chart with levels and reasons, sector
+   breadth, BSE-only picks, indices/global/news, and diagnostics (calls,
+   retries, failures by category, data age).
+
+## Run in VS Code (Windows)
+
 ```powershell
 git clone https://github.com/Sabari2811/Stock-and-MF-suggestion-.git
 cd Stock-and-MF-suggestion-
-py -3.11 -m venv .venv
+git checkout feature/stabilize-data-and-unify-engine   # until merged to main
+
+# Reuse your existing venv if you have one; otherwise:
+python -m venv .venv
 .\.venv\Scripts\Activate.ps1
 python -m pip install --upgrade pip
 pip install -r requirements.txt
+
+copy .env.example .env     # then put your NEW INDstocks token in .env
+pytest -q
 streamlit run streamlit_app.py
 ```
 
-Then open **http://localhost:8501**.
+Open http://localhost:8501. In VS Code, the Run and Debug panel has
+ready-made launchers: **Dashboard (Streamlit)**, **Dashboard (Demo data,
+offline)** and **API (FastAPI)** (`.vscode/launch.json`). The Testing panel
+runs pytest.
 
-## Data note
-The default adapter uses Yahoo Finance public data and Google News RSS for research/monitoring. Public feeds are not execution-grade. For broker-grade real-time NSE/BSE quotes, candles, volume and order-book data, implement a provider adapter using an authorized market-data/broker API and its credentials; the signal/scanner layers do not need to change.
+Without a token the app falls back to Yahoo (fixed ~50-stock list, no sectors,
+no BSE-only discovery). Choose **Demo** in the sidebar to try the UI with
+synthetic prices.
 
-## Validation
+## API
+
 ```powershell
-pytest -q
+uvicorn app.main:app --reload
 ```
 
-The application does not claim guaranteed or “perfect” trades. It ranks evidence and can return WATCH/no-trade when conditions are weak. Validate live data quality, spread, latency, slippage, corporate actions and costs before using signals for real money.
+* `GET /api/v1/signals/INTRADAY?exchange=NSE&limit=25`
+* `GET /api/v1/signals/SWING?exchange=NSE%2BBSE`
+* `GET /api/v1/market/context`
 
-## Scope
-This phase is **stocks only**. Mutual-fund portfolio management will be added separately after the stock engine is validated.
+The API calls the same `run_scan` pipeline as the dashboard, so both agree.
+
+## Tests
+
+`pytest -q` runs offline: INDstocks calls are mocked, and the dashboard is
+exercised with Streamlit's AppTest on demo data. CI runs the same on every
+push (`.github/workflows/test.yml`).
+
+## Data notes
+
+* INDstocks quotes and candles are good for research, but this is periodic
+  refresh, not tick streaming.
+* Measured on 16 Dec 2026: building the full NSE+BSE liquidity universe
+  (~6,700 quotes) takes about 9-11 s cold, then it is cached for 5 minutes.
+  More than ~4 requests/second draws HTTP 429, so requests are paced
+  (`INDSTOCKS_MAX_RPS`).
+* Validate liquidity, spread, corporate actions and costs before acting on
+  any signal.

@@ -4,11 +4,16 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "stock-mf-suggestion"
-version = "0.1.0"
+version = "0.2.0"
 description = "NSE/BSE stock intelligence and signal engine"
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
+  "streamlit>=1.49,<2",
+  "plotly>=6,<7",
+  "yfinance>=0.2.66,<1",
+  "feedparser>=6.0,<7",
+  "requests>=2.32,<3",
   "fastapi>=0.116,<1",
   "uvicorn[standard]>=0.35,<1",
   "pydantic>=2.11,<3",
@@ -23,6 +28,10 @@ test = ["pytest>=8.4,<9", "httpx>=0.28,<1"]
 [tool.pytest.ini_options]
 pythonpath = ["."]
 testpaths = ["tests"]
+filterwarnings = [
+  # numpy 2.5 warns inside pandas Timestamp + Timedelta arithmetic; not our code.
+  "ignore:The 'generic' unit for NumPy timedelta is deprecated:DeprecationWarning",
+]
 
 [tool.setuptools.packages.find]
 include = ["app*"]
