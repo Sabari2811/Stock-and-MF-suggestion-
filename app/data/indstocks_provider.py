@@ -316,7 +316,9 @@ class INDStocksProvider:
     # --------------------------------------------------------------- candles
     def _candles(self, code: str, interval: str, days: int) -> pd.DataFrame:
         end = datetime.now(timezone.utc)
-        start = end - timedelta(days=days)
+        return self._candles_range(code, interval, end - timedelta(days=days), end)
+
+    def _candles_range(self, code: str, interval: str, start: datetime, end: datetime) -> pd.DataFrame:
         payload = json_or_raise(
             self._get(
                 f"/market/historical/{interval}",
@@ -344,6 +346,28 @@ class INDStocksProvider:
         df = df.set_index("timestamp")[["open", "high", "low", "close", "volume"]].dropna(subset=["close"])
         df = df[~df.index.duplicated(keep="last")].sort_index()
         return df
+
+    # Measured 2026-12-16: one request returns at most ~1 year of daily or
+    # ~1 week of 15-minute candles, so long ranges are fetched in chunks.
+    CHUNK_DAYS = {"1day": 360, "15minute": 7}
+
+    def history_between(self, code: str, interval: str, start: datetime, end: datetime) -> pd.DataFrame:
+        """Candles for an arbitrary date range (used by the backtester)."""
+        if "_" not in code:
+            code = self.resolve_symbol(code)
+        step = timedelta(days=self.CHUNK_DAYS.get(interval, 7))
+        frames, cursor = [], start
+        while cursor < end:
+            chunk_end = min(cursor + step, end)
+            try:
+                frames.append(self._candles_range(code, interval, cursor, chunk_end))
+            except NoData:
+                pass
+            cursor = chunk_end
+        if not frames:
+            raise NoData(f"No candles for {code} between {start:%Y-%m-%d} and {end:%Y-%m-%d}")
+        df = pd.concat(frames)
+        return df[~df.index.duplicated(keep="last")].sort_index()
 
     def history(self, code: str, timeframe: str = "swing") -> pd.DataFrame:
         if "_" not in code:

@@ -92,6 +92,20 @@ uvicorn app.main:app --reload
 
 The API calls the same `run_scan` pipeline as the dashboard, so both agree.
 
+## Backtest
+
+```powershell
+python -m app.backtest.run --mode swing --stocks 50 --years 3 --capital 1000000
+python -m app.backtest.run --mode intraday --stocks 30 --months 6
+```
+
+Walk-forward replay of the same engine and trade rules on INDstocks history:
+signals at a candle's close, entries on later candles, 50% at Target 1,
+breakeven + trailing stop, time limits, position sizing, a capital limit, and
+flat costs + slippage. Writes trades, equity and a summary to
+`backtest_output/`. Limits: today's universe (survivorship bias), no
+historical sector/circuit/news inputs, touch-based fills.
+
 ## Tests
 
 `pytest -q` runs offline: INDstocks calls are mocked, and the dashboard is
