@@ -11,7 +11,8 @@ from app.config import load_dotenv
 
 load_dotenv()
 
-from app.core.models import SignalAction, Timeframe  # noqa: E402
+from app.core.models import SignalAction, Sizing, Timeframe  # noqa: E402
+from app.signals.trade_plan import plan_text  # noqa: E402
 from app.data.errors import AuthError  # noqa: E402
 from app.data.indstocks_provider import BSE_ONLY_MIN_RANGE_PCT, BSE_ONLY_MIN_TRADED_VALUE  # noqa: E402
 from app.market.context import global_snapshot  # noqa: E402
@@ -60,6 +61,12 @@ with st.sidebar:
             min_tv_cr = st.number_input("BSE-only: min traded value today (₹ crore)", 0.5, 500.0, float(min_tv_cr), 0.5)
             min_range = st.number_input("BSE-only: min day range (%)", 0.5, 20.0, float(min_range), 0.5)
 
+    st.subheader("Position sizing")
+    capital = st.number_input("Trading capital (₹)", key="capital", min_value=0, value=int(os.getenv("TRADING_CAPITAL", "0") or 0), step=10_000,
+                              help="0 = don't size. Used only to compute quantities; nothing is traded.")
+    risk_pct = st.number_input("Risk per trade (% of capital)", 0.1, 5.0, 1.0, 0.1, disabled=capital <= 0)
+    max_pos_pct = st.number_input("Max one position (% of capital)", 1.0, 100.0, 25.0, 1.0, disabled=capital <= 0)
+
     closed_only = st.checkbox("Use closed candles only", value=True, help="Ignore the still-forming candle so signals don't flicker.")
     with_news = st.checkbox("Stock-specific news for actionable names", value=True)
     auto = st.checkbox("Auto refresh", value=False)
@@ -70,13 +77,15 @@ with st.sidebar:
 
 
 @st.cache_data(ttl=60, show_spinner=False)
-def cached_scan(provider: str, exchange: str, mode: str, limit: int, include_bse_only: bool, min_tv_cr: float, min_range: float, closed_only: bool, with_news: bool):
+def cached_scan(provider: str, exchange: str, mode: str, limit: int, include_bse_only: bool, min_tv_cr: float, min_range: float, closed_only: bool, with_news: bool,
+                capital: float = 0, risk_pct: float = 1.0, max_pos_pct: float = 25.0):
     p = make_provider(provider)
     kwargs = {}
     if provider == "INDstocks":
         kwargs = {"bse_only_min_traded_value": min_tv_cr * 1e7, "bse_only_min_range_pct": min_range}
     tf = Timeframe.INTRADAY if mode == "Intraday" else Timeframe.SWING
-    return run_scan(p, exchange, tf, limit, include_bse_only, closed_only, with_news, **kwargs)
+    sizing = Sizing(capital=capital, risk_pct=risk_pct, max_position_pct=max_pos_pct) if capital > 0 else None
+    return run_scan(p, exchange, tf, limit, include_bse_only, closed_only, with_news, sizing=sizing, **kwargs)
 
 
 @st.cache_data(ttl=300, show_spinner=False)
@@ -118,7 +127,8 @@ def render():
     tf_key = "intraday" if mode == "Intraday" else "swing"
     try:
         with st.spinner(f"Scanning {max_stocks} {exchange} stocks via {provider_name}…"):
-            result = cached_scan(provider_name, exchange, mode, max_stocks, include_bse_only, min_tv_cr, min_range, closed_only, with_news)
+            result = cached_scan(provider_name, exchange, mode, max_stocks, include_bse_only, min_tv_cr, min_range, closed_only, with_news,
+                                 float(capital), float(risk_pct), float(max_pos_pct))
     except AuthError as exc:
         st.error(f"INDstocks rejected the token: {exc}")
         st.stop()
@@ -160,6 +170,8 @@ def render():
             st.warning("No candidates returned. See Diagnostics for provider errors.")
         else:
             show = table.copy()
+            if capital <= 0:
+                show = show.drop(columns=["qty", "at_risk"])
             if mode == "Swing":
                 show["last_candle_ist"] = show["last_candle_ist"].str.slice(0, 6)
             st.dataframe(
@@ -175,6 +187,8 @@ def render():
                     "sector_score": st.column_config.NumberColumn("sector", format="%.0f"),
                     "rel_volume": st.column_config.NumberColumn("rel vol", format="%.2fx"),
                     "risk_reward": st.column_config.NumberColumn("R:R (T1)", format="%.1f"),
+                    "qty": st.column_config.NumberColumn("qty", format="%d"),
+                    "at_risk": st.column_config.NumberColumn("₹ at risk", format="%.0f"),
                     "last_candle_ist": "last candle",
                 },
             )
@@ -196,6 +210,11 @@ def render():
             with right:
                 st.markdown(f"### {sig.symbol} <span style='color:{ACTION_COLORS[sig.action.value]}'>{sig.action.value}</span>", unsafe_allow_html=True)
                 st.caption(f"{sig.listing} · {sig.sector or 'sector n/a'} · last candle {ist(sig.last_candle)}")
+                steps = plan_text(sig.risk, sig.action, sig.timeframe)
+                if steps:
+                    st.markdown("**Trade plan**")
+                    for i, t in enumerate(steps, 1):
+                        st.markdown(f"{i}. {t}")
                 st.markdown("**Why**")
                 for r in sig.reasons:
                     st.markdown(f"- {r}")

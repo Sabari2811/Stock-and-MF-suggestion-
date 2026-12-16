@@ -35,7 +35,21 @@ scope for this phase.
    * Stocks locked at the upper/lower circuit -> NO_TRADE.
    * Entry, stop-loss and targets are ATR-based, directional, and the
      risk/reward is computed.
-5. **Dashboard**: signals table, chart with levels and reasons, sector
+5. **Trade management** (`app/signals/trade_plan.py`), applied to every
+   BUY / SELL / ACCUMULATE:
+   * Book 50% at Target 1 and move the stop on the rest to the entry price.
+   * Then trail the stop 1x ATR (Intraday) or 2x ATR (Swing) behind the best
+     close; exit the rest at Target 2.
+   * Intraday: square off by 15:20 IST. Swing: exit if Target 1 isn't hit
+     within 10 sessions (20 for ACCUMULATE); close the trailing half after 20
+     more sessions.
+   * ACCUMULATE enters in 3 equal parts across the entry zone.
+   * Position sizing (enter your capital in the sidebar or `capital=` on the
+     API): quantity = capital x risk % / (entry - stop), capped at 25% of
+     capital per position by default. No leverage.
+   * `simulate()` replays a plan bar by bar with exactly these rules (stop is
+     checked before targets inside a bar) and is covered by tests.
+6. **Dashboard**: signals table, chart with levels and reasons, sector
    breadth, BSE-only picks, indices/global/news, and diagnostics (calls,
    retries, failures by category, data age).
 

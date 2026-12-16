@@ -10,7 +10,7 @@ from datetime import datetime, timezone
 
 import pandas as pd
 
-from app.core.models import GlobalContext, Signal, SignalAction, Timeframe
+from app.core.models import GlobalContext, Signal, SignalAction, Sizing, Timeframe
 from app.data.errors import NoData, categorize
 from app.market.context import build_context, sector_strength
 from app.signals.engine import MIN_BARS, evaluate
@@ -73,6 +73,8 @@ class ScanResult:
                     "target1": s.risk.target_1,
                     "target2": s.risk.target_2,
                     "risk_reward": s.risk.risk_reward,
+                    "qty": s.risk.quantity,
+                    "at_risk": s.risk.capital_at_risk,
                     "rsi": s.indicators.get("rsi14"),
                     "rel_volume": s.indicators.get("relative_volume"),
                     "rel_strength": s.components.get("relative_strength"),
@@ -92,6 +94,7 @@ def run_scan(
     closed_candles_only: bool = True,
     with_news: bool = False,
     now: datetime | None = None,
+    sizing: Sizing | None = None,
     **universe_kwargs,
 ) -> ScanResult:
     t0 = time.monotonic()
@@ -164,7 +167,7 @@ def run_scan(
             row["symbol"], df, timeframe, context,
             exchange=row.get("exchange", exchange), listing=row.get("listing"),
             sector=row.get("sector") or None, sector_score=sector_map.get(row.get("sector")), benchmark=benchmark,
-            upper_circuit=_num(row.get("upper_circuit")), lower_circuit=_num(row.get("lower_circuit")),
+            upper_circuit=_num(row.get("upper_circuit")), lower_circuit=_num(row.get("lower_circuit")), sizing=sizing,
         )
         if sig is None:
             failures.append({"symbol": label, "category": "short_history", "detail": f"fewer than {MIN_BARS} usable candles ({len(df)})"})
@@ -191,7 +194,7 @@ def run_scan(
                     s.symbol, candles[s.symbol], timeframe, context,
                     exchange=s.exchange, listing=s.listing, sector=s.sector,
                     sector_score=sector_map.get(row.get("sector")), benchmark=benchmark, news_score=item["score"],
-                    upper_circuit=_num(row.get("upper_circuit")), lower_circuit=_num(row.get("lower_circuit")),
+                    upper_circuit=_num(row.get("upper_circuit")), lower_circuit=_num(row.get("lower_circuit")), sizing=sizing,
                 )
                 if updated:
                     signals[i] = updated
