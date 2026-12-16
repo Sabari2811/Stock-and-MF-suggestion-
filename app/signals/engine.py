@@ -11,7 +11,8 @@ from datetime import datetime, timezone
 
 import pandas as pd
 
-from app.core.models import GlobalContext, MarketRegime, RiskPlan, Signal, SignalAction, Timeframe
+from app.core.models import GlobalContext, MarketRegime, RiskPlan, Signal, SignalAction, Sizing, Timeframe
+from app.signals.trade_plan import manage
 from app.technical.indicators import enrich
 
 MIN_BARS = 60
@@ -98,7 +99,9 @@ def risk_plan(price: float, atr_value: float | None, side: SignalAction, timefra
         lo, hi = price - 1.0 * a, price
         sl = price - 2.0 * a
         if ema50 and ema50 < lo:
-            sl = min(sl, ema50 - 0.5 * a)
+            # Give the trend room down to the 50-EMA, but never more than 3 ATR:
+            # after a big run-up the EMA can sit 30-40% below price.
+            sl = max(min(sl, ema50 - 0.5 * a), price - 3.0 * a)
     elif side == SignalAction.SELL:
         lo, hi = price - 0.10 * a, price + 0.25 * a
         sl = price + sl_mult * a
@@ -134,6 +137,7 @@ def evaluate(
     news_score: float | None = None,
     upper_circuit: float | None = None,
     lower_circuit: float | None = None,
+    sizing: Sizing | None = None,
 ) -> Signal | None:
     """Score one stock from closed candles plus market/sector/RS/news context."""
     if candles is None or candles.empty or len(candles) < MIN_BARS:
@@ -231,11 +235,14 @@ def evaluate(
         reasons.append("Not used (unavailable): " + ", ".join(unavailable) + ".")
 
     risk = risk_plan(price, _num(last.atr14), action, timeframe, _num(last.ema50))
+    risk = manage(risk, action, timeframe, _num(last.atr14), price, sizing)
     invalidation = []
     if risk.stop_loss is not None:
         invalidation.append(f"Invalid if price closes beyond the stop-loss {risk.stop_loss}.")
+    if risk.max_hold_bars:
+        invalidation.append(f"Exit if Target 1 is not reached within {risk.max_hold_bars} sessions.")
     if timeframe == Timeframe.INTRADAY and action in (SignalAction.BUY, SignalAction.SELL):
-        invalidation.append("Intraday: square off before the 15:20 IST close.")
+        invalidation.append("Intraday: square off by 15:20 IST.")
 
     last_ts = x.index[-1]
     return Signal(

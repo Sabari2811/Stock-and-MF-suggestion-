@@ -51,3 +51,18 @@ def test_streamlit_dashboard_renders_in_demo_mode(monkeypatch):
     assert not at.exception
     at.selectbox(key="universe").set_value("NSE+BSE").run()
     assert not at.exception
+    at.number_input(key="capital").set_value(300000).run()
+    assert not at.exception
+
+
+def test_api_sizes_positions_when_capital_given(monkeypatch):
+    monkeypatch.setenv("STOCK_PROVIDER", "demo")
+    from app.main import app
+
+    body = TestClient(app).get("/api/v1/signals/SWING", params={"limit": 20, "capital": 500000, "risk_pct": 1}).json()
+    actionable = [s for s in body["signals"] if s["risk"]["stop_loss"] is not None and s["action"] != "SELL"]
+    assert actionable
+    for s in actionable:
+        r = s["risk"]
+        assert r["quantity"] is not None and r["capital_at_risk"] <= 5000 + 1
+        assert r["partial_exit_pct"] == 50 and r["trail_atr"] > 0

@@ -7,7 +7,7 @@ from app.config import load_dotenv
 
 load_dotenv()
 
-from app.core.models import Timeframe  # noqa: E402
+from app.core.models import Sizing, Timeframe  # noqa: E402
 from app.data.errors import AuthError, ProviderError  # noqa: E402
 from app.market.context import build_context  # noqa: E402
 from app.services.scan import make_provider, provider_name_from_env, run_scan  # noqa: E402
@@ -46,10 +46,14 @@ def signals(
     exchange: str = Query("NSE", pattern="^(NSE|BSE|NSE\\+BSE)$"),
     limit: int = Query(25, ge=1, le=100),
     include_bse_only: bool = True,
+    capital: float = Query(0, ge=0, description="Trading capital in rupees; 0 = no sizing"),
+    risk_pct: float = Query(1.0, gt=0, le=5),
+    max_position_pct: float = Query(25.0, gt=0, le=100),
 ):
     """Same pipeline and engine as the dashboard, so both always agree."""
     try:
-        result = run_scan(_provider(), exchange, timeframe, limit, include_bse_only)
+        sizing = Sizing(capital=capital, risk_pct=risk_pct, max_position_pct=max_position_pct) if capital > 0 else None
+        result = run_scan(_provider(), exchange, timeframe, limit, include_bse_only, sizing=sizing)
     except AuthError as exc:
         raise HTTPException(status_code=401, detail=str(exc)) from exc
     except ProviderError as exc:

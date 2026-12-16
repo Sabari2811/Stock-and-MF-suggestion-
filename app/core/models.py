@@ -62,6 +62,25 @@ class RiskPlan(BaseModel):
     target_1: float | None = None
     target_2: float | None = None
     risk_reward: float | None = None
+    # Trade management (filled by app.signals.trade_plan.manage)
+    partial_exit_pct: float | None = None  # share of the position booked at Target 1
+    breakeven_after_t1: bool = False  # stop moves to the entry price once Target 1 is hit
+    trail_atr: float | None = None  # trailing-stop distance in rupees after Target 1
+    max_hold_bars: int | None = None  # exit if Target 1 not reached within this many bars
+    max_hold_after_t1_bars: int | None = None
+    square_off_ist: str | None = None  # intraday hard exit time
+    tranches: list[float] = Field(default_factory=list)  # staggered entry prices (ACCUMULATE)
+    # Position sizing (only when capital is given)
+    quantity: int | None = None
+    position_value: float | None = None
+    capital_at_risk: float | None = None
+    sizing_note: str | None = None
+
+
+class Sizing(BaseModel):
+    capital: float = Field(gt=0)
+    risk_pct: float = Field(default=1.0, gt=0, le=5)  # % of capital lost if the stop is hit
+    max_position_pct: float = Field(default=25.0, gt=0, le=100)  # cap on one position's value
 
 
 class Signal(BaseModel):
