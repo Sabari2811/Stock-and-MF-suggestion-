@@ -75,18 +75,28 @@ class Signal(BaseModel):
     reasons: list[str] = Field(default_factory=list)
     invalidation: list[str] = Field(default_factory=list)
     generated_at: datetime
+    price: float | None = None
+    listing: str | None = None
+    sector: str | None = None
+    last_candle: datetime | None = None
+    components: dict[str, float | None] = Field(default_factory=dict)
+    indicators: dict[str, float | None] = Field(default_factory=dict)
+    unavailable: list[str] = Field(default_factory=list)
 
 
 class GlobalContext(BaseModel):
     nifty_change_pct: float = 0
     banknifty_change_pct: float = 0
     india_vix: float | None = None
+    india_vix_change_pct: float | None = None
     us_market_bias: float = 0
     asia_market_bias: float = 0
     crude_bias: float = 0
     usd_inr_bias: float = 0
     news_bias: float = 0
     regime: MarketRegime = MarketRegime.NEUTRAL
+    regime_reasons: list[str] = Field(default_factory=list)
+    source: str = "unknown"
 
 
 class SectorSnapshot(BaseModel):
