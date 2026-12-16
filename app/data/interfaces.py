@@ -1,23 +1,24 @@
 from __future__ import annotations
 
-from datetime import date, datetime
-from typing import Protocol, Sequence
+from typing import Protocol
 
-from app.core.models import GlobalContext, Quote, SectorSnapshot, StockSnapshot
+import pandas as pd
 
 
 class MarketDataProvider(Protocol):
-    def list_symbols(self, exchange: str) -> Sequence[str]: ...
-    def get_quotes(self, symbols: Sequence[str], exchange: str) -> Sequence[Quote]: ...
-    def get_snapshots(self, symbols: Sequence[str], exchange: str, timeframe: str) -> Sequence[StockSnapshot]: ...
-    def get_ohlcv(self, symbol: str, exchange: str, timeframe: str, start: date, end: date): ...
+    """What the scan pipeline needs from a data source (INDstocks, Yahoo, Demo)."""
 
+    name: str
+    supports_sectors: bool
 
-class MarketContextProvider(Protocol):
-    def get_context(self) -> GlobalContext: ...
-    def get_sectors(self) -> Sequence[SectorSnapshot]: ...
+    def universe(self, exchange: str, limit: int, timeframe: str, include_bse_only: bool, **kwargs) -> dict:
+        """Return {"selected", "market", "errors", "bse_only"}; selected has symbol/exchange/code/listing/sector."""
 
+    def history(self, code: str, timeframe: str) -> pd.DataFrame:
+        """OHLCV candles indexed by UTC timestamp, oldest first."""
 
-class NewsProvider(Protocol):
-    def get_stock_news(self, symbols: Sequence[str], since: datetime | None = None): ...
-    def get_global_news(self, since: datetime | None = None): ...
+    def index_snapshot(self) -> pd.DataFrame:
+        """Rows of name/ticker/price/change_pct/source for NIFTY 50, NIFTY BANK, INDIA VIX."""
+
+    def index_history(self, name: str, timeframe: str) -> pd.DataFrame:
+        """Candles for an index, same shape as history()."""

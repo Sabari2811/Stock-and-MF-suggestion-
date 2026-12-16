@@ -1,16 +1,17 @@
 # INDstocks / INDmoney market-data setup
 
-Do not put an access token in GitHub, source files, screenshots, or Streamlit code. The application reads it from the local `INDSTOCKS_TOKEN` environment variable.
+Never put a token in GitHub, source files, screenshots or chat. The app reads
+`INDSTOCKS_TOKEN` from your environment or from a local `.env` file, which is
+git-ignored.
 
-## Windows PowerShell
+1. Revoke any token that was ever pasted into a chat, and generate a new one.
+2. `copy .env.example .env` and set `INDSTOCKS_TOKEN=<new token>` in `.env`.
+   Or, for one PowerShell session only: `$env:INDSTOCKS_TOKEN = "<new token>"`.
+3. `streamlit run streamlit_app.py`
 
-For the current terminal session:
+If the token is wrong or expired, the dashboard shows "INDstocks rejected the
+token" instead of empty tables. Generate a new one and restart.
 
-```powershell
-$env:INDSTOCKS_TOKEN = "PASTE_YOUR_NEW_TOKEN_HERE"
-streamlit run streamlit_app.py
-```
-
-The dashboard will automatically use the INDstocks provider when `INDSTOCKS_TOKEN` is present. Without it, the dashboard falls back to Yahoo Finance research data.
-
-INDstocks market data uses the access token in the `Authorization` header. The application resolves NSE/BSE equity symbols through the INDstocks instruments master and requests historical OHLCV from the INDstocks historical-data API.
+The token goes in the `Authorization` header. Endpoints used (all read-only):
+`/market/instruments`, `/market/quotes/full`, `/market/historical/{interval}`.
+Index codes use the `NIDX_` (NSE) and `BIDX_` (BSE) prefixes.

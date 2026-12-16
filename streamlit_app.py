@@ -1,136 +1,290 @@
 from __future__ import annotations
 
 import os
-import time
+from datetime import datetime, timezone
 
 import pandas as pd
+import plotly.graph_objects as go
 import streamlit as st
 
-from app.data.indstocks_provider import INDStocksProvider
-from app.data.live_provider import YahooLiveProvider
-from app.data.universe import NSE_LIQUID
-from app.market.context import global_snapshot, market_regime
-from app.news.context import google_news, classify_headline
-from app.scanners.scanner import rank_stock
+from app.config import load_dotenv
+
+load_dotenv()
+
+from app.core.models import SignalAction, Timeframe  # noqa: E402
+from app.data.errors import AuthError  # noqa: E402
+from app.data.indstocks_provider import BSE_ONLY_MIN_RANGE_PCT, BSE_ONLY_MIN_TRADED_VALUE  # noqa: E402
+from app.market.context import global_snapshot  # noqa: E402
+from app.news.context import classify_headline, google_news  # noqa: E402
+from app.services.scan import make_provider, run_scan  # noqa: E402
+from app.technical.indicators import enrich  # noqa: E402
 
 st.set_page_config(page_title="Indian Stock Intelligence", page_icon="📈", layout="wide")
-st.title("📈 Indian Stock Intelligence")
-st.caption("Intraday + swing research dashboard | NSE/BSE-oriented | analytical signals, not guaranteed returns")
 
+ACTION_COLORS = {"BUY": "#1a7f37", "ACCUMULATE": "#2f81f7", "SELL": "#cf222e", "WATCH": "#9a6700", "NO_TRADE": "#6e7781"}
+IST = "Asia/Kolkata"
+
+
+def ist(ts) -> str:
+    if ts is None:
+        return "—"
+    return pd.Timestamp(ts).tz_convert(IST).strftime("%d %b %Y, %H:%M IST")
+
+
+# ------------------------------------------------------------------ sidebar
 with st.sidebar:
     st.header("Scanner")
-    mode = st.radio("Mode", ["Intraday", "Swing"])
-    exchange = st.selectbox("Universe", ["NSE", "BSE", "NSE+BSE"], index=0)
-    refresh = st.number_input("Refresh seconds", min_value=15, max_value=3600, value=60, step=15)
-    max_stocks = st.slider("Stocks to scan", 5, 100, 25)
-    auto = st.checkbox("Auto refresh", value=False)
-
-    ind_token_configured = bool(os.getenv("INDSTOCKS_TOKEN"))
-    if ind_token_configured:
-        st.success("INDstocks live market data: configured")
+    token_present = bool(os.getenv("INDSTOCKS_TOKEN"))
+    sources = (["INDstocks"] if token_present else []) + ["Yahoo", "Demo"]
+    default_source = os.getenv("STOCK_PROVIDER", "").strip().lower()
+    default_idx = next((i for i, s in enumerate(sources) if s.lower() == default_source), 0)
+    provider_name = st.selectbox("Data source", sources, index=default_idx)
+    if provider_name == "INDstocks":
+        st.success("INDstocks live data: token configured")
+    elif provider_name == "Yahoo":
+        st.warning("Yahoo fallback: fixed ~50-stock list, delayed data, no sectors or BSE-only discovery.")
+        if not token_present:
+            st.caption("Set INDSTOCKS_TOKEN in your environment to use the live INDstocks feed.")
     else:
-        st.warning("INDSTOCKS_TOKEN not configured — using Yahoo research data")
-        st.caption("Set INDSTOCKS_TOKEN in your local environment to use your INDstocks/INDmoney feed.")
+        st.info("Demo mode: synthetic prices for trying the app offline. Not real market data.")
 
-provider_name = "INDstocks" if ind_token_configured else "Yahoo"
-provider = INDStocksProvider() if ind_token_configured else YahooLiveProvider()
+    mode = st.radio("Mode", ["Intraday", "Swing"], horizontal=True, key="mode")
+    exchange = st.selectbox("Universe", ["NSE", "BSE", "NSE+BSE"], index=0, key="universe")
+    max_stocks = st.slider("Stocks to scan", 5, 100, 25)
+
+    include_bse_only = True
+    min_tv_cr, min_range = BSE_ONLY_MIN_TRADED_VALUE / 1e7, BSE_ONLY_MIN_RANGE_PCT
+    if exchange == "NSE+BSE":
+        include_bse_only = st.checkbox("Add high-volume, volatile BSE-only stocks", value=True)
+        if include_bse_only:
+            min_tv_cr = st.number_input("BSE-only: min traded value today (₹ crore)", 0.5, 500.0, float(min_tv_cr), 0.5)
+            min_range = st.number_input("BSE-only: min day range (%)", 0.5, 20.0, float(min_range), 0.5)
+
+    closed_only = st.checkbox("Use closed candles only", value=True, help="Ignore the still-forming candle so signals don't flicker.")
+    with_news = st.checkbox("Stock-specific news for actionable names", value=True)
+    auto = st.checkbox("Auto refresh", value=False)
+    refresh = st.number_input("Refresh every (seconds)", min_value=30, max_value=3600, value=120, step=30, disabled=not auto)
+    if st.button("Refresh now", width="stretch"):
+        st.cache_data.clear()
+    st.caption("Periodic refresh, not tick-by-tick streaming. Research only; no orders are placed.")
 
 
 @st.cache_data(ttl=60, show_spinner=False)
-def get_market(selected_provider: str):
-    p = INDStocksProvider() if selected_provider == "INDstocks" else YahooLiveProvider()
-    return global_snapshot(p)
+def cached_scan(provider: str, exchange: str, mode: str, limit: int, include_bse_only: bool, min_tv_cr: float, min_range: float, closed_only: bool, with_news: bool):
+    p = make_provider(provider)
+    kwargs = {}
+    if provider == "INDstocks":
+        kwargs = {"bse_only_min_traded_value": min_tv_cr * 1e7, "bse_only_min_range_pct": min_range}
+    tf = Timeframe.INTRADAY if mode == "Intraday" else Timeframe.SWING
+    return run_scan(p, exchange, tf, limit, include_bse_only, closed_only, with_news, **kwargs)
 
 
 @st.cache_data(ttl=300, show_spinner=False)
-def get_universe(selected_provider: str, selected_exchange: str, limit: int):
-    if selected_provider != "INDstocks":
-        return NSE_LIQUID[:limit]
-    p = INDStocksProvider()
-    if selected_exchange == "NSE+BSE":
-        half = max(5, limit // 2)
-        return (p.top_liquid_symbols(half, "NSE") + p.top_liquid_symbols(limit - half, "BSE"))[:limit]
-    return p.top_liquid_symbols(limit, selected_exchange)
+def cached_global() -> pd.DataFrame:
+    return global_snapshot(None, include_global=True)
 
 
-@st.cache_data(ttl=45, show_spinner=False)
-def scan(symbols, selected_mode, selected_provider):
-    rows = []
-    errors = []
-    if selected_provider == "INDstocks":
-        period = "7d" if selected_mode == "Intraday" else "1y"
-        interval = "15minute" if selected_mode == "Intraday" else "1day"
-        p = INDStocksProvider()
+@st.cache_data(ttl=600, show_spinner=False)
+def cached_market_news() -> list[dict]:
+    return google_news("India stock market NSE Sensex Nifty", 12, max_age_days=2)
+
+
+def chart(symbol: str, candles: pd.DataFrame, signal, timeframe: str) -> go.Figure:
+    x = enrich(candles, timeframe).tail(120)
+    idx = x.index.tz_convert(IST)
+    fig = go.Figure()
+    fig.add_trace(go.Candlestick(x=idx, open=x.open, high=x.high, low=x.low, close=x.close, name=symbol))
+    for col, color in (("ema9", "#2f81f7"), ("ema21", "#bf8700"), ("ema50", "#8250df")):
+        fig.add_trace(go.Scatter(x=idx, y=x[col], name=col.upper(), line=dict(width=1.2, color=color)))
+    if timeframe == "intraday":
+        fig.add_trace(go.Scatter(x=idx, y=x["vwap"], name="VWAP (daily)", line=dict(width=1.2, dash="dot", color="#57606a")))
+    r = signal.risk
+    for label, value, color in (("Entry low", r.entry_low, "#57606a"), ("Entry high", r.entry_high, "#57606a"),
+                                ("Stop-loss", r.stop_loss, "#cf222e"), ("Target 1", r.target_1, "#1a7f37"), ("Target 2", r.target_2, "#1a7f37")):
+        if value:
+            fig.add_hline(y=value, line_dash="dash", line_color=color, annotation_text=f"{label} {value:,.2f}", annotation_position="right")
+    fig.update_layout(height=520, xaxis_rangeslider_visible=False, margin=dict(l=10, r=10, t=30, b=10), legend=dict(orientation="h"))
+    if timeframe == "intraday":
+        fig.update_xaxes(rangebreaks=[dict(bounds=["sat", "mon"]), dict(bounds=[15.5, 9.25], pattern="hour")])
     else:
-        period = "3mo" if selected_mode == "Intraday" else "1y"
-        interval = "15m" if selected_mode == "Intraday" else "1d"
-        p = YahooLiveProvider()
-
-    for s in symbols:
-        try:
-            df = p.history(s, period=period, interval=interval)
-            r = rank_stock(s, df, "intraday" if selected_mode == "Intraday" else "swing")
-            if r:
-                rows.append(r)
-            else:
-                errors.append(f"{s}: insufficient/no candles")
-        except Exception as exc:
-            errors.append(f"{s}: {type(exc).__name__}: {exc}")
-    return pd.DataFrame(rows), errors
+        fig.update_xaxes(rangebreaks=[dict(bounds=["sat", "mon"])])
+    return fig
 
 
-market = get_market(provider_name)
-regime = market_regime(market)
+def render():
+    st.title("📈 Indian Stock Intelligence")
+    st.caption("NSE/BSE intraday and swing research. Signals are evidence-ranked, not guaranteed returns.")
 
-c1, c2, c3 = st.columns(3)
-c1.metric("Market regime", regime)
-if not market.empty:
-    nifty = market[market.name == "NIFTY 50"]
-    vix = market[market.name == "INDIA VIX"]
-    c2.metric("NIFTY 50", f"{nifty.price.iloc[0]:,.2f}" if len(nifty) else "—", f"{nifty.change_pct.iloc[0]:.2f}%" if len(nifty) else None)
-    c3.metric("India VIX", f"{vix.price.iloc[0]:.2f}" if len(vix) else "—", f"{vix.change_pct.iloc[0]:.2f}%" if len(vix) else None)
+    tf_key = "intraday" if mode == "Intraday" else "swing"
+    try:
+        with st.spinner(f"Scanning {max_stocks} {exchange} stocks via {provider_name}…"):
+            result = cached_scan(provider_name, exchange, mode, max_stocks, include_bse_only, min_tv_cr, min_range, closed_only, with_news)
+    except AuthError as exc:
+        st.error(f"INDstocks rejected the token: {exc}")
+        st.stop()
+    except Exception as exc:
+        st.error(f"Scan failed: {type(exc).__name__}: {exc}")
+        st.stop()
 
-st.subheader(f"{mode} scanner")
-symbols = get_universe(provider_name, exchange, max_stocks)
-results, scan_errors = scan(tuple(symbols), mode, provider_name)
-if results.empty:
-    st.warning("No candidates returned. Check the diagnostics below for provider errors.")
-    if scan_errors:
-        with st.expander("Scanner diagnostics", expanded=True):
-            st.code("\n".join(scan_errors[:12]))
-else:
-    buys = results[results.signal == "BUY"].sort_values("score", ascending=False)
-    sells = results[results.signal == "SELL"].sort_values("score")
-    watches = results[results.signal == "WATCH"].sort_values("score", ascending=False)
-    a, b, c = st.columns(3)
-    a.metric("BUY", len(buys))
-    b.metric("SELL", len(sells))
-    c.metric("WATCH", len(watches))
-    st.dataframe(results.sort_values("score", ascending=False), use_container_width=True, hide_index=True)
-    if scan_errors:
-        with st.expander(f"Skipped symbols ({len(scan_errors)})"):
-            st.code("\n".join(scan_errors[:30]))
+    ctx, diag = result.context, result.diagnostics
+    idx = result.indices.set_index("name") if not result.indices.empty else pd.DataFrame()
 
-st.subheader("🌎 Global market context")
-if market.empty:
-    st.info("Market context unavailable right now. Stock scanning uses the configured market-data provider independently.")
-else:
-    st.dataframe(market.sort_values("change_pct", ascending=False), use_container_width=True, hide_index=True)
-
-st.subheader("📰 Global / Indian news")
-news = google_news("India stock market NSE sectors global markets", 12)
-if news:
-    st.dataframe(
-        pd.DataFrame([{**n, "impact": classify_headline(n["title"])} for n in news])[["published", "impact", "title", "link"]],
-        use_container_width=True,
-        hide_index=True,
+    cols = st.columns(5)
+    cols[0].metric("Market regime", ctx.regime.value if ctx.source != "unknown" else "UNKNOWN")
+    for col, name, fmt in ((cols[1], "NIFTY 50", "{:,.2f}"), (cols[2], "NIFTY BANK", "{:,.2f}"), (cols[3], "INDIA VIX", "{:.2f}")):
+        if not idx.empty and name in idx.index:
+            col.metric(name, fmt.format(idx.loc[name, "price"]), f"{idx.loc[name, 'change_pct']:+.2f}%")
+        else:
+            col.metric(name, "—")
+    age = diag.get("data_age_minutes")
+    cols[4].metric("Newest candle", ist(diag.get("newest_candle_utc")).split(",")[0] if diag.get("newest_candle_utc") else "—",
+                   f"{age:.0f} min old" if age is not None else None, delta_color="off")
+    st.caption(
+        f"Regime inputs: {'; '.join(ctx.regime_reasons)} · Index source: {ctx.source} · "
+        f"Scanned at {ist(diag['generated_at'])} · newest candle {ist(diag.get('newest_candle_utc'))}"
     )
-else:
-    st.info("News feed unavailable right now.")
+    if ctx.regime.value == "HIGH_RISK":
+        st.error("High-risk market regime: the engine returns NO_TRADE for fresh positions.")
+    if result.provider == "Demo":
+        st.warning("Demo data: synthetic prices, not the real market.")
 
-st.subheader("⚠️ Risk controls")
-st.write("Signals are ranked research outputs. Validate liquidity, spread, corporate actions, news and execution conditions before trading. Never treat the score as a guarantee.")
+    tabs = st.tabs(["Signals", "Chart & reasons", "Sectors", "BSE-only picks", "Market & news", "Diagnostics"])
+    table = result.table()
+
+    with tabs[0]:
+        counts = table["signal"].value_counts() if not table.empty else pd.Series(dtype=int)
+        c = st.columns(5)
+        for i, action in enumerate(["BUY", "ACCUMULATE", "SELL", "WATCH", "NO_TRADE"]):
+            c[i].metric(action, int(counts.get(action, 0)))
+        if table.empty:
+            st.warning("No candidates returned. See Diagnostics for provider errors.")
+        else:
+            show = table.copy()
+            if mode == "Swing":
+                show["last_candle_ist"] = show["last_candle_ist"].str.slice(0, 6)
+            st.dataframe(
+                show.style.map(lambda v: f"color: {ACTION_COLORS.get(v, 'inherit')}; font-weight: 600", subset=["signal"]),
+                width="stretch",
+                hide_index=True,
+                column_config={
+                    "score": st.column_config.ProgressColumn("score", min_value=0, max_value=100, format="%.0f"),
+                    "confidence": st.column_config.NumberColumn(format="%.0f"),
+                    **{c: st.column_config.NumberColumn(format="%.2f") for c in ("price", "entry_low", "entry_high", "stop_loss", "target1", "target2")},
+                    "rsi": st.column_config.NumberColumn(format="%.0f"),
+                    "rel_strength": st.column_config.NumberColumn("rel strength", format="%.0f"),
+                    "sector_score": st.column_config.NumberColumn("sector", format="%.0f"),
+                    "rel_volume": st.column_config.NumberColumn("rel vol", format="%.2fx"),
+                    "risk_reward": st.column_config.NumberColumn("R:R (T1)", format="%.1f"),
+                    "last_candle_ist": "last candle",
+                },
+            )
+            st.caption(
+                "Score blends technicals 55%, relative strength vs NIFTY 15%, sector breadth 15%, market regime 10%, news 5%. "
+                "Missing inputs are dropped, not guessed. BUY/SELL also need trend alignment and above-normal volume."
+            )
+
+    with tabs[1]:
+        if not result.signals:
+            st.info("Nothing to chart yet.")
+        else:
+            options = [f"{s.symbol} · {s.action.value} · {s.score:.0f}" for s in result.signals]
+            pick = st.selectbox("Stock", options)
+            sig = result.signals[options.index(pick)]
+            left, right = st.columns([3, 2])
+            with left:
+                st.plotly_chart(chart(sig.symbol, result.candles[sig.symbol], sig, tf_key), width="stretch")
+            with right:
+                st.markdown(f"### {sig.symbol} <span style='color:{ACTION_COLORS[sig.action.value]}'>{sig.action.value}</span>", unsafe_allow_html=True)
+                st.caption(f"{sig.listing} · {sig.sector or 'sector n/a'} · last candle {ist(sig.last_candle)}")
+                st.markdown("**Why**")
+                for r in sig.reasons:
+                    st.markdown(f"- {r}")
+                if sig.invalidation:
+                    st.markdown("**Invalidation**")
+                    for r in sig.invalidation:
+                        st.markdown(f"- {r}")
+                st.markdown("**Score components**")
+                st.dataframe(pd.DataFrame([sig.components]).T.rename(columns={0: "0-100"}), width="stretch")
+                items = (result.news.get(sig.symbol) or {}).get("items") or []
+                if items:
+                    st.markdown("**Recent company news**")
+                    for n in items:
+                        st.markdown(f"- `{n['impact']}` [{n['title']}]({n['link']}) · {ist(n['published'])}")
+                elif with_news and sig.action in (SignalAction.BUY, SignalAction.SELL, SignalAction.ACCUMULATE):
+                    st.caption("No recent company-specific headlines found (or the news feed is unreachable).")
+
+    with tabs[2]:
+        if result.sectors.empty:
+            st.info("Sector breadth needs the INDstocks universe (Yahoo fallback has no sector data).")
+        else:
+            st.caption("Breadth across every quoted stock in the universe, not just the scan list.")
+            fig = go.Figure(go.Bar(x=result.sectors["score"], y=result.sectors["sector"], orientation="h",
+                                   marker_color=["#1a7f37" if s >= 55 else "#cf222e" if s <= 45 else "#9a6700" for s in result.sectors["score"]]))
+            fig.update_layout(height=max(300, 22 * len(result.sectors)), margin=dict(l=10, r=10, t=10, b=10), yaxis=dict(autorange="reversed"))
+            a, b = st.columns([3, 2])
+            a.plotly_chart(fig, width="stretch")
+            b.dataframe(result.sectors, width="stretch", hide_index=True)
+
+    with tabs[3]:
+        st.caption(
+            "Companies listed only on BSE (no NSE listing by ISIN) that traded at least "
+            f"₹{min_tv_cr:g} crore today and moved at least {min_range:g}% high-to-low. "
+            "Intraday mode skips trade-to-trade groups (T, XT, Z) because they are delivery-only."
+        )
+        if exchange != "NSE+BSE":
+            st.info("Switch the universe to NSE+BSE to add these to the scan.")
+        bse = result.bse_only
+        if bse is None or bse.empty:
+            st.info("No BSE-only stock meets the filter right now.")
+        else:
+            cols_ = [c for c in ["symbol", "name", "sector", "price", "change_pct", "range_pct", "traded_value"] if c in bse]
+            view = bse[cols_].copy()
+            if "traded_value" in view:
+                view["traded_value"] = (view["traded_value"] / 1e7).round(2)
+                view = view.rename(columns={"traded_value": "traded ₹ cr"})
+            st.dataframe(view, width="stretch", hide_index=True, column_config={
+                "price": st.column_config.NumberColumn(format="%.2f"),
+                "change_pct": st.column_config.NumberColumn("change %", format="%.2f"),
+                "range_pct": st.column_config.NumberColumn("day range %", format="%.2f"),
+            })
+
+    with tabs[4]:
+        st.subheader("Indian indices")
+        st.dataframe(result.indices, width="stretch", hide_index=True)
+        st.subheader("Global markets (Yahoo)")
+        g = cached_global()
+        if g.empty:
+            st.info("Global market data unavailable right now.")
+        else:
+            st.dataframe(g.sort_values("change_pct", ascending=False), width="stretch", hide_index=True)
+        st.subheader("Market news")
+        news = cached_market_news()
+        if news:
+            st.dataframe(
+                pd.DataFrame([{"published": ist(n["published"]), "impact": classify_headline(n["title"]), "title": n["title"], "link": n["link"]} for n in news]),
+                width="stretch", hide_index=True, column_config={"link": st.column_config.LinkColumn()},
+            )
+        else:
+            st.info("News feed unavailable right now.")
+
+    with tabs[5]:
+        d = {k: v for k, v in diag.items() if k != "failures"}
+        a, b, c, e = st.columns(4)
+        a.metric("Requested", d["requested"])
+        b.metric("Returned", d["returned"])
+        c.metric("Skipped/failed", d["failed"])
+        e.metric("Scan time", f"{d['total_seconds']:.1f}s")
+        if d.get("api"):
+            st.caption(f"API calls {d['api']['calls']} · retries {d['api']['retries']} · failures {d['api']['failures']} · avg latency {d['api']['avg_latency_ms']} ms")
+        if diag["failures"]:
+            st.dataframe(pd.DataFrame(diag["failures"]), width="stretch", hide_index=True)
+        st.json(d, expanded=False)
+
+    st.divider()
+    st.caption("⚠️ Validate liquidity, spread, corporate actions, news and execution conditions before trading. Never treat a score as a guarantee.")
+
 
 if auto:
-    time.sleep(refresh)
-    st.rerun()
+    st.fragment(run_every=int(refresh))(render)()
+else:
+    render()
