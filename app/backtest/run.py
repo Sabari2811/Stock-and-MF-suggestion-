@@ -21,12 +21,27 @@ from app.backtest.engine import (
 )
 from app.config import load_dotenv
 from app.core.models import Timeframe
+from app.technical.indicators import IST
+
+
+def last_closed_session_end(now: datetime) -> datetime:
+    """End of the newest finished session (15:30 IST). Running during market
+    hours would otherwise pull in today's half-built session: trades opened
+    today get no square-off and show up as "open at end of data"."""
+    t = pd.Timestamp(now).tz_convert(IST)
+    close = t.normalize() + timedelta(hours=15, minutes=30)
+    if t < close:
+        close -= timedelta(days=1)
+    return close.tz_convert("UTC").to_pydatetime()
 
 
 def load(provider, codes: list[str], interval: str, start: datetime, end: datetime) -> dict[str, pd.DataFrame]:
     def one(code):
         try:
-            return code, provider.history_between(code, interval, start, end)
+            df = provider.history_between(code, interval, start, end)
+            # Keep only bars from finished sessions (the API may return the live one).
+            cutoff = pd.Timestamp(last_closed_session_end(end)).tz_convert(IST).date()
+            return code, df[df.index.tz_convert(IST).date <= cutoff]
         except Exception as exc:  # reported, not fatal
             print(f"  skip {code}: {type(exc).__name__}: {exc}")
             return code, None
@@ -110,7 +125,7 @@ def main() -> None:
     ap.add_argument("--max-position-pct", type=float, default=25.0)
     ap.add_argument("--out", type=Path, default=Path("backtest_output"))
     a = ap.parse_args()
-    end = datetime.now(timezone.utc)
+    end = last_closed_session_end(datetime.now(timezone.utc))
     if a.mode == "swing":
         start = end - timedelta(days=365.25 * (a.years or 3))
     else:

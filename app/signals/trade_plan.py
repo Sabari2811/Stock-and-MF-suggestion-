@@ -131,9 +131,19 @@ def simulate(plan: RiskPlan, side: SignalAction, timeframe: Timeframe, candles: 
 
     # 1. Fill
     fill_idx, entry = None, None
+    pullback_fill = False
     for i, (ts, bar) in enumerate(candles.iloc[: FILL_WINDOW_BARS[timeframe]].iterrows()):
+        if timeframe == Timeframe.INTRADAY and _is_square_off_bar(ts):
+            break  # no new intraday entries in the square-off bar
+        if (bar.open >= plan.stop_loss) if short else (bar.open <= plan.stop_loss):
+            # Opened beyond the stop: the setup failed before any fill. Treating
+            # it as a fill would book a loss from prices printed before entry.
+            return {"status": "not_filled", "r": 0.0, "events": [f"{ts}: opened past the stop, skipped"]}
         if bar.low <= plan.entry_high and bar.high >= plan.entry_low:
             entry = min(max(bar.open, plan.entry_low), plan.entry_high)
+            # Opened on the target side of the zone and pulled back into it: the
+            # bar's favourable extreme may have printed before the fill.
+            pullback_fill = (bar.open < plan.entry_low) if short else (bar.open > plan.entry_high)
             fill_idx = i
             events.append(f"{ts}: filled at {entry:.2f}")
             break
@@ -156,6 +166,12 @@ def simulate(plan: RiskPlan, side: SignalAction, timeframe: Timeframe, candles: 
     status, reason = "closed", None
     for ts, bar in candles.iloc[fill_idx:].iterrows():
         bars_held += 1
+        fill_bar = bars_held == 1
+        if timeframe == Timeframe.INTRADAY and _is_square_off_bar(ts):
+            # Square off at the bar's open, before anything else in that bar happens.
+            reason = "square-off"
+            close_out(bar.open, remaining, "square-off", ts)
+            break
         hit_stop = bar.high >= stop if short else bar.low <= stop
         if hit_stop:
             # A gap through the stop fills at the open, not the stop price.
@@ -163,6 +179,8 @@ def simulate(plan: RiskPlan, side: SignalAction, timeframe: Timeframe, candles: 
             reason = "trailing stop" if t1_hit and stop != entry else ("breakeven stop" if t1_hit else "stop-loss")
             close_out(bar.open if gap else stop, remaining, "stop", ts)
             break
+        if fill_bar and pullback_fill:
+            continue  # can't tell if the high/low came before the fill; check targets from the next bar
         hit_t1 = bar.low <= plan.target_1 if short else bar.high >= plan.target_1
         if not t1_hit and hit_t1:
             close_out(plan.target_1, plan.partial_exit_pct / 100, "target 1", ts)
@@ -178,10 +196,6 @@ def simulate(plan: RiskPlan, side: SignalAction, timeframe: Timeframe, candles: 
             trail = best_close + plan.trail_atr if short else best_close - plan.trail_atr
             stop = min(stop, trail) if short else max(stop, trail)
             bars_after_t1 += 1
-        if timeframe == Timeframe.INTRADAY and _is_square_off_bar(ts):
-            reason = "square-off"
-            close_out(bar.open, remaining, "square-off", ts)
-            break
         if not t1_hit and plan.max_hold_bars and bars_held >= plan.max_hold_bars:
             reason = "time limit"
             close_out(bar.close, remaining, "time limit", ts)

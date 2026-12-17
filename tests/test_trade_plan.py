@@ -122,3 +122,38 @@ def test_gap_through_stop_fills_at_open_not_stop():
     p = plan()
     r = simulate(p, SignalAction.BUY, D, bars([[99.85, 100, 99.5, 99.8], [94.0, 95.0, 93.0, 94.5]]))
     assert "stop 100% at 94.00" in r["events"][-1] and r["r"] < -1
+
+
+def test_open_below_stop_is_skipped_not_booked_as_a_loss():
+    # Opens at 94 (below the 97 stop), rallies into the zone: the old code filled
+    # at the zone and then "exited" at the 94 open that printed before the fill.
+    p = plan()
+    r = simulate(p, SignalAction.BUY, D, bars([[94.0, 100.0, 93.0, 99.8], [99.8, 100, 99.5, 99.9]]))
+    assert r["status"] == "not_filled" and "opened past the stop" in r["events"][0]
+
+
+def test_targets_not_credited_on_a_pullback_fill_bar():
+    # Opens above the zone, high hits T2, then dips into the zone: order unknown,
+    # so no target is booked on that bar.
+    p = plan()
+    r = simulate(p, SignalAction.BUY, D, bars([[101.0, p.target_2 + 1, 99.6, 100.5]]))
+    assert r["exit_reason"] == "open at end of data" and not r["t1_hit"]
+
+
+def test_targets_still_count_when_filled_at_the_open():
+    p = plan()
+    r = simulate(p, SignalAction.BUY, D, bars([[99.85, p.target_2 + 1, 99.6, p.target_2]]))
+    assert r["exit_reason"] == "target 2"
+
+
+def test_square_off_happens_before_the_last_bar_trades():
+    p = plan(tf=I)
+    path = [[99.85, 100, 99.5, 99.8]] * 3 + [[99.8, 100.0, 90.0, 95.0]]  # last bar would hit the stop
+    r = simulate(p, SignalAction.BUY, I, bars(path, freq="15min", start="2026-12-16 09:00"))
+    assert r["exit_reason"] == "square-off" and "at 99.80" in r["events"][-1]
+
+
+def test_no_intraday_fill_in_square_off_bar():
+    p = plan(tf=I)
+    r = simulate(p, SignalAction.BUY, I, bars([[99.85, 100, 99.5, 99.8]], freq="15min", start="2026-12-16 09:45"))
+    assert r["status"] == "not_filled"

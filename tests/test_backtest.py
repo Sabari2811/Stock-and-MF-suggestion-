@@ -69,3 +69,14 @@ def test_summary_stats():
     s = summarize(BacktestResult(BacktestConfig(Timeframe.SWING, capital=100_000), trades, 0))
     assert s["net_pnl"] == 1000 and s["win_rate_pct"] == 50 and s["profit_factor"] == 2.0
     assert s["max_drawdown_pct"] < 0
+
+
+def test_backtest_ends_at_last_finished_session():
+    from datetime import datetime, timezone
+
+    from app.backtest.run import last_closed_session_end
+
+    # 11:15 IST on 17 Dec: today's session is still running, so end at 16 Dec close.
+    assert last_closed_session_end(datetime(2026, 12, 17, 5, 45, tzinfo=timezone.utc)) == datetime(2026, 12, 16, 10, 0, tzinfo=timezone.utc)
+    # 16:00 IST: today's session is finished.
+    assert last_closed_session_end(datetime(2026, 12, 17, 10, 30, tzinfo=timezone.utc)) == datetime(2026, 12, 17, 10, 0, tzinfo=timezone.utc)
