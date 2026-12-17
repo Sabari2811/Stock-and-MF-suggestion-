@@ -28,6 +28,7 @@ TRADEABLE = {
 COST_PCT = {Timeframe.INTRADAY: 0.06 + 0.10, Timeframe.SWING: 0.25 + 0.10}
 # Swing plans allow 3 sessions to fill; on today's 15-minute bars give the whole day.
 SWING_FILL_BARS_INTRADAY_DATA = 1000
+BAR = pd.Timedelta(minutes=15)
 
 
 def paper_dir() -> Path:
@@ -117,7 +118,9 @@ def replay(signal: dict, provider, day: str) -> dict:
         candles = _candles(provider, signal)
     except Exception as exc:  # one bad symbol must not break the book
         return {**base, "status": f"data error: {type(exc).__name__}"}
-    after = candles[candles.index > pd.Timestamp(signal["scanned_at"])]
+    # Include the 15-minute bar that was still forming when the signal was seen,
+    # so a fill or stop in the first minutes after the scan is not missed.
+    after = candles[candles.index + BAR > pd.Timestamp(signal["scanned_at"])]
     after = after[after.index.tz_convert(IST).date == pd.Timestamp(day).date()]
     if after.empty:
         return base

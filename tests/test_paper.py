@@ -70,3 +70,13 @@ def test_waiting_and_data_error(tmp_path):
             raise RuntimeError("boom")
     assert PaperBook(day, tmp_path).evaluate(Broken()).iloc[0].status.startswith("data error")
     assert summarize(pd.DataFrame())["net"] == 0
+
+
+def test_replay_includes_bar_forming_at_scan_time(tmp_path):
+    day = "2026-12-17"
+    book = PaperBook(day, tmp_path)
+    # scanned at 09:37 IST, inside the 09:30 bar, which fills and hits the stop
+    book.record(_result([_signal("AAA", SignalAction.BUY)], "2026-12-17T04:07:00+00:00"))
+    bars = _bars(day, [(100, 100.2, 97.5, 97.8), (97.8, 98.0, 97.0, 97.5)])
+    row = book.evaluate(Provider(bars)).iloc[0]
+    assert row.status == "closed" and row.exit_reason == "stop-loss" and row.exit_time == "09:30"
