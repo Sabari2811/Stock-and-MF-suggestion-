@@ -4,7 +4,20 @@ from types import SimpleNamespace
 import pandas as pd
 
 from app.core.models import RiskPlan, Signal, SignalAction, Timeframe
+import pytest
+
 from app.paper.tracker import PaperBook, summarize
+
+
+@pytest.fixture(autouse=True)
+def _both_modes(monkeypatch):
+    monkeypatch.setenv("PAPER_MODES", "swing,intraday")
+
+
+def test_default_paper_mode_is_swing_only(tmp_path, monkeypatch):
+    monkeypatch.delenv("PAPER_MODES")
+    book = PaperBook("2026-12-17", tmp_path)
+    assert book.record(_result([_signal("AAA", SignalAction.BUY)], "2026-12-17T03:50:00+00:00")) == 0
 
 
 def _signal(symbol, action, qty=100):

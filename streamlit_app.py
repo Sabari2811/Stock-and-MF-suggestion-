@@ -50,7 +50,7 @@ with st.sidebar:
     else:
         st.info("Demo mode: synthetic prices for trying the app offline. Not real market data.")
 
-    mode = st.radio("Mode", ["Intraday", "Swing"], horizontal=True, key="mode")
+    mode = st.radio("Mode", ["Intraday", "Swing"], index=1, horizontal=True, key="mode")
     exchange = st.selectbox("Universe", ["NSE", "BSE", "NSE+BSE"], index=0, key="universe")
     max_stocks = st.slider("Stocks to scan", 5, 100, 25)
 
@@ -142,7 +142,7 @@ def render_paper(result, provider_name: str, enabled: bool):
         st.info("Set a trading capital and tick 'Paper-trade the signals' in the sidebar to start a paper book.")
         return
     if not book.signals:
-        st.info("No tradeable signals yet today. New BUY/SELL (Intraday) and BUY/ACCUMULATE (Swing) signals are logged automatically.")
+        st.info("No tradeable signals yet today. New Swing BUY/ACCUMULATE signals are logged automatically (Intraday only if PAPER_MODES includes it).")
         return
     bucket = int(datetime.now(timezone.utc).timestamp() // 60)
     with st.spinner("Replaying paper trades on live candles…"):

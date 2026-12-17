@@ -1,4 +1,4 @@
-"""Scan Intraday and Swing once and update today's paper book (for a scheduler/cron).
+"""Scan the paper-traded modes (PAPER_MODES, default Swing only) once and update today's paper book (for a scheduler/cron).
 
     python -m app.paper.run_day            # writes to $PAPER_DIR (default ./paper_trades)
 """
@@ -8,7 +8,7 @@ import argparse
 
 from app.config import load_dotenv
 from app.core.models import Sizing, Timeframe
-from app.paper.tracker import PaperBook, summarize
+from app.paper.tracker import PaperBook, paper_modes, summarize
 from app.services.scan import make_provider, provider_name_from_env, run_scan
 
 
@@ -24,7 +24,7 @@ def main(argv=None) -> None:
     provider = make_provider(provider_name_from_env())
     sizing = Sizing(capital=args.capital, risk_pct=args.risk_pct, max_position_pct=args.max_position_pct)
     book = PaperBook()
-    for tf in (Timeframe.INTRADAY, Timeframe.SWING):
+    for tf in sorted(paper_modes(), key=lambda t: t.value):
         result = run_scan(provider, args.exchange, tf, args.stocks, sizing=sizing)
         print(f"{tf.value}: {book.record(result)} new paper trade(s)")
     df = book.evaluate(provider)

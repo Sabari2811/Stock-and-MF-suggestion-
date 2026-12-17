@@ -57,6 +57,12 @@ def _fill_window(bars: str):
             trade_plan.FILL_WINDOW_BARS.update(saved)
 
 
+def paper_modes() -> set[Timeframe]:
+    """Timeframes to paper-trade (env PAPER_MODES, e.g. "swing" or "swing,intraday"). Default: Swing only."""
+    raw = os.getenv("PAPER_MODES", "swing")
+    return {Timeframe(m.strip().upper()) for m in raw.split(",") if m.strip()}
+
+
 def paper_dir() -> Path:
     return Path(os.getenv("PAPER_DIR", "paper_trades"))
 
@@ -89,6 +95,8 @@ class PaperBook:
         if today_ist(now) != self.day:
             return 0
         tf = Timeframe(result.timeframe)
+        if tf not in paper_modes():
+            return 0
         if any(x["at"] == now.isoformat() and x["timeframe"] == tf.value for x in self.data["scans"]):
             return 0  # same (cached) scan seen again on a dashboard rerun
         seen = {(s["timeframe"], s["symbol"], s["action"]) for s in self.signals}
