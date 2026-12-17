@@ -16,6 +16,8 @@ from app.signals.trade_plan import manage
 from app.technical.indicators import enrich
 
 MIN_BARS = 60
+NEEDED_COLUMNS = ["ema9", "ema21", "ema50", "rsi14", "atr14", "vwap", "high_20", "low_20"]
+_AUTO = object()
 
 WEIGHTS = {"technical": 0.55, "relative_strength": 0.15, "sector": 0.15, "market": 0.10, "news": 0.05}
 
@@ -138,21 +140,30 @@ def evaluate(
     upper_circuit: float | None = None,
     lower_circuit: float | None = None,
     sizing: Sizing | None = None,
+    enriched: pd.DataFrame | None = None,
+    relative_strength=_AUTO,
 ) -> Signal | None:
-    """Score one stock from closed candles plus market/sector/RS/news context."""
-    if candles is None or candles.empty or len(candles) < MIN_BARS:
-        return None
-    tf_key = "intraday" if timeframe == Timeframe.INTRADAY else "swing"
-    x = enrich(candles, tf_key)
-    needed = ["ema9", "ema21", "ema50", "rsi14", "atr14", "vwap", "high_20", "low_20"]
-    x = x.dropna(subset=needed)
+    """Score one stock from closed candles plus market/sector/RS/news context.
+
+    ``enriched`` lets the backtester pass a precomputed indicator frame that
+    ends at the bar being evaluated (all indicators are causal), and
+    ``relative_strength`` a precomputed score, so a walk-forward run does not
+    recompute every indicator on every bar. Live scans leave both unset.
+    """
+    if enriched is not None:
+        x = enriched
+    else:
+        if candles is None or candles.empty or len(candles) < MIN_BARS:
+            return None
+        tf_key = "intraday" if timeframe == Timeframe.INTRADAY else "swing"
+        x = enrich(candles, tf_key).dropna(subset=NEEDED_COLUMNS)
     if x.empty:
         return None
     last = x.iloc[-1]
     price = float(last.close)
     tech = technical_view(x, timeframe)
     rel_vol = _num(last.relative_volume)
-    rs = relative_strength_score(candles, benchmark, timeframe)
+    rs = relative_strength_score(candles, benchmark, timeframe) if relative_strength is _AUTO else relative_strength
     mkt = market_score(context)
     news = _clamp(50 + news_score, 0, 100) if news_score is not None else None
 

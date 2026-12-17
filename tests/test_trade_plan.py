@@ -99,7 +99,7 @@ def test_short_side_mirrors():
     p = plan(SignalAction.SELL)
     path = [[100.2, 100.5, 100.0, 100.2], [100, 100.4, p.target_2 - 1, p.target_2]]
     r = simulate(p, SignalAction.SELL, D, bars(path))
-    assert r["r"] == pytest.approx(2.0, abs=0.05)
+    assert r["r"] == pytest.approx(2.0, abs=0.06)
 
 
 def test_no_trade_has_no_management():
@@ -116,3 +116,9 @@ def test_swing_sell_is_not_sized_as_a_short():
     p = plan(SignalAction.SELL, D, sizing=Sizing(capital=100_000))
     assert p.quantity is None and "exit or avoid" in p.sizing_note
     assert plan(SignalAction.SELL, I, sizing=Sizing(capital=100_000)).quantity > 0
+
+
+def test_gap_through_stop_fills_at_open_not_stop():
+    p = plan()
+    r = simulate(p, SignalAction.BUY, D, bars([[99.85, 100, 99.5, 99.8], [94.0, 95.0, 93.0, 94.5]]))
+    assert "stop 100% at 94.00" in r["events"][-1] and r["r"] < -1

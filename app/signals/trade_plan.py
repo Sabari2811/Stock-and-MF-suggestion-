@@ -143,18 +143,25 @@ def simulate(plan: RiskPlan, side: SignalAction, timeframe: Timeframe, candles: 
     risk = abs(entry - plan.stop_loss)
     stop, remaining, realised = plan.stop_loss, 1.0, 0.0
     t1_hit, best_close, bars_held, bars_after_t1 = False, entry, 0, 0
+    entry_time = candles.index[fill_idx]
+    exit_time = None
 
     def close_out(price: float, frac: float, why: str, ts) -> None:
-        nonlocal remaining, realised
+        nonlocal remaining, realised, exit_time
         realised += frac * sign * (price - entry)
         remaining -= frac
+        exit_time = ts
         events.append(f"{ts}: {why} {frac:.0%} at {price:.2f}")
 
+    status, reason = "closed", None
     for ts, bar in candles.iloc[fill_idx:].iterrows():
         bars_held += 1
         hit_stop = bar.high >= stop if short else bar.low <= stop
         if hit_stop:
-            close_out(stop, remaining, "stop", ts)
+            # A gap through the stop fills at the open, not the stop price.
+            gap = (bar.open > stop) if short else (bar.open < stop)
+            reason = "trailing stop" if t1_hit and stop != entry else ("breakeven stop" if t1_hit else "stop-loss")
+            close_out(bar.open if gap else stop, remaining, "stop", ts)
             break
         hit_t1 = bar.low <= plan.target_1 if short else bar.high >= plan.target_1
         if not t1_hit and hit_t1:
@@ -164,6 +171,7 @@ def simulate(plan: RiskPlan, side: SignalAction, timeframe: Timeframe, candles: 
         if t1_hit:
             hit_t2 = bar.low <= plan.target_2 if short else bar.high >= plan.target_2
             if hit_t2:
+                reason = "target 2"
                 close_out(plan.target_2, remaining, "target 2", ts)
                 break
             best_close = min(best_close, bar.close) if short else max(best_close, bar.close)
@@ -171,14 +179,32 @@ def simulate(plan: RiskPlan, side: SignalAction, timeframe: Timeframe, candles: 
             stop = min(stop, trail) if short else max(stop, trail)
             bars_after_t1 += 1
         if timeframe == Timeframe.INTRADAY and _is_square_off_bar(ts):
+            reason = "square-off"
             close_out(bar.open, remaining, "square-off", ts)
             break
         if not t1_hit and plan.max_hold_bars and bars_held >= plan.max_hold_bars:
+            reason = "time limit"
             close_out(bar.close, remaining, "time limit", ts)
             break
         if t1_hit and plan.max_hold_after_t1_bars and bars_after_t1 >= plan.max_hold_after_t1_bars:
+            reason = "time limit after T1"
             close_out(bar.close, remaining, "time limit after T1", ts)
             break
     else:
-        return {"status": "open", "r": round(realised / risk, 2) if risk else 0.0, "remaining": remaining, "events": events}
-    return {"status": "closed", "r": round(realised / risk, 2) if risk else 0.0, "events": events}
+        # Data ran out: mark the rest to the last close.
+        status, reason = "open", "open at end of data"
+        last_ts = candles.index[-1]
+        if remaining > 1e-9:
+            close_out(float(candles["close"].iloc[-1]), remaining, "marked to market", last_ts)
+    return {
+        "status": status,
+        "r": round(realised / risk, 3) if risk else 0.0,
+        "pnl_per_share": realised,
+        "entry_price": float(entry),
+        "entry_time": entry_time,
+        "exit_time": exit_time,
+        "t1_hit": t1_hit,
+        "exit_reason": reason,
+        "bars_held": bars_held,
+        "events": events,
+    }
