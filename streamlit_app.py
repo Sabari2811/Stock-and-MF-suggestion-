@@ -13,6 +13,7 @@ load_dotenv()
 
 from app.core.models import SignalAction, Sizing, Timeframe  # noqa: E402
 from app.signals.trade_plan import plan_text  # noqa: E402
+from app.paper.tracker import PaperBook, summarize  # noqa: E402
 from app.data.errors import AuthError  # noqa: E402
 from app.data.indstocks_provider import BSE_ONLY_MIN_RANGE_PCT, BSE_ONLY_MIN_TRADED_VALUE  # noqa: E402
 from app.market.context import global_snapshot  # noqa: E402
@@ -69,6 +70,8 @@ with st.sidebar:
 
     closed_only = st.checkbox("Use closed candles only", value=True, help="Ignore the still-forming candle so signals don't flicker.")
     with_news = st.checkbox("Stock-specific news for actionable names", value=True)
+    paper_on = st.checkbox("Paper-trade the signals", key="paper", value=True, disabled=capital <= 0,
+                           help="Logs each new BUY/SELL/ACCUMULATE with its sized plan and tracks P&L on live candles. No orders are placed.")
     auto = st.checkbox("Auto refresh", value=False)
     refresh = st.number_input("Refresh every (seconds)", min_value=30, max_value=3600, value=120, step=30, disabled=not auto)
     if st.button("Refresh now", width="stretch"):
@@ -120,6 +123,64 @@ def chart(symbol: str, candles: pd.DataFrame, signal, timeframe: str) -> go.Figu
     return fig
 
 
+@st.cache_data(ttl=60, show_spinner=False)
+def cached_paper_book(provider: str, day: str, n_signals: int, bucket: int) -> pd.DataFrame:
+    """Replay the day's paper trades; re-run when signals are added or each minute."""
+    return PaperBook(day).evaluate(make_provider(provider))
+
+
+def render_paper(result, provider_name: str, enabled: bool):
+    if provider_name == "Demo":
+        st.info("Paper trading runs on live data only. Switch the data source to INDstocks.")
+        return
+    book = PaperBook()
+    if enabled:
+        added = book.record(result)
+        if added:
+            st.toast(f"Paper book: {added} new trade(s) logged")
+    elif not book.signals:
+        st.info("Set a trading capital and tick 'Paper-trade the signals' in the sidebar to start a paper book.")
+        return
+    if not book.signals:
+        st.info("No tradeable signals yet today. New BUY/SELL (Intraday) and BUY/ACCUMULATE (Swing) signals are logged automatically.")
+        return
+    bucket = int(datetime.now(timezone.utc).timestamp() // 60)
+    with st.spinner("Replaying paper trades on live candles…"):
+        df = cached_paper_book(provider_name, book.day, len(book.signals), bucket)
+    s = summarize(df)
+    c = st.columns(5)
+    c[0].metric("Net P&L today (after costs)", f"₹{s['net']:,.0f}")
+    c[1].metric("Realised", f"₹{s['realised']:,.0f}", f"{s['wins']} won · {s['losses']} lost", delta_color="off")
+    c[2].metric("Open (marked to market)", f"₹{s['unrealised']:,.0f}", f"{s['open']} open", delta_color="off")
+    c[3].metric("Intraday", f"₹{s['by_mode'].get('INTRADAY', 0):,.0f}")
+    c[4].metric("Swing", f"₹{s['by_mode'].get('SWING', 0):,.0f}")
+    closed = df[df["status"] == "closed"].dropna(subset=["exit_time"]).sort_values("exit_time")
+    if not closed.empty:
+        curve = closed.groupby("exit_time")["net_pnl"].sum().cumsum()
+        curve = pd.concat([pd.Series({"09:15": 0.0}), curve])  # start the day at zero
+        fig = go.Figure(go.Scatter(x=curve.index, y=curve.values, mode="lines+markers", line_shape="hv", line_color="#2f81f7"))
+        fig.update_layout(height=220, margin=dict(l=10, r=10, t=30, b=10), title="Realised P&L through the day (₹, IST)", yaxis_tickformat=",.0f")
+        st.plotly_chart(fig, width="stretch")
+    status_color = {"closed": "#57606a", "open": "#2f81f7"}
+    cols = ["time_ist", "mode", "symbol", "action", "qty", "entry_fill", "stop", "t1", "t2", "last", "status", "exit_reason", "exit_time", "t1_hit", "net_pnl"]
+    st.dataframe(
+        df[cols].style.map(lambda v: f"color: {'#1a7f37' if v > 0 else '#cf222e' if v < 0 else 'inherit'}; font-weight: 600"
+                           if isinstance(v, (int, float)) and pd.notna(v) else "", subset=["net_pnl"])
+                      .map(lambda v: f"color: {status_color.get(v, '#6e7781')}", subset=["status"]),
+        width="stretch", hide_index=True,
+        column_config={
+            "time_ist": "signal (IST)", "entry_fill": st.column_config.NumberColumn("filled at", format="%.2f"),
+            **{k: st.column_config.NumberColumn(format="%.2f") for k in ("stop", "t1", "t2", "last")},
+            "net_pnl": st.column_config.NumberColumn("net ₹ P&L", format="%.0f"), "exit_time": "exit (IST)", "t1_hit": "T1 hit",
+        },
+    )
+    st.caption(
+        f"{s['signals']} signals logged today · costs ₹{s['costs']:,.0f} · capital and risk from the sidebar at the time of each signal. "
+        "Replayed on closed 15-minute candles after each signal: 50% booked at Target 1, stop to entry, trailing stop, "
+        "Intraday squared off at 15:20. Swing trades show today's mark-to-market. Paper results only; no orders are placed."
+    )
+
+
 def render():
     st.title("📈 Indian Stock Intelligence")
     st.caption("NSE/BSE intraday and swing research. Signals are evidence-ranked, not guaranteed returns.")
@@ -158,7 +219,7 @@ def render():
     if result.provider == "Demo":
         st.warning("Demo data: synthetic prices, not the real market.")
 
-    tabs = st.tabs(["Signals", "Chart & reasons", "Sectors", "BSE-only picks", "Market & news", "Diagnostics"])
+    tabs = st.tabs(["Signals", "Paper trades", "Chart & reasons", "Sectors", "BSE-only picks", "Market & news", "Diagnostics"])
     table = result.table()
 
     with tabs[0]:
@@ -198,6 +259,9 @@ def render():
             )
 
     with tabs[1]:
+        render_paper(result, provider_name, paper_on and capital > 0)
+
+    with tabs[2]:
         if not result.signals:
             st.info("Nothing to chart yet.")
         else:
@@ -232,7 +296,7 @@ def render():
                 elif with_news and sig.action in (SignalAction.BUY, SignalAction.SELL, SignalAction.ACCUMULATE):
                     st.caption("No recent company-specific headlines found (or the news feed is unreachable).")
 
-    with tabs[2]:
+    with tabs[3]:
         if result.sectors.empty:
             st.info("Sector breadth needs the INDstocks universe (Yahoo fallback has no sector data).")
         else:
@@ -244,7 +308,7 @@ def render():
             a.plotly_chart(fig, width="stretch")
             b.dataframe(result.sectors, width="stretch", hide_index=True)
 
-    with tabs[3]:
+    with tabs[4]:
         st.caption(
             "Companies listed only on BSE (no NSE listing by ISIN) that traded at least "
             f"₹{min_tv_cr:g} crore today and moved at least {min_range:g}% high-to-low. "
@@ -267,7 +331,7 @@ def render():
                 "range_pct": st.column_config.NumberColumn("day range %", format="%.2f"),
             })
 
-    with tabs[4]:
+    with tabs[5]:
         st.subheader("Indian indices")
         st.dataframe(result.indices, width="stretch", hide_index=True)
         st.subheader("Global markets (Yahoo)")
@@ -286,7 +350,7 @@ def render():
         else:
             st.info("News feed unavailable right now.")
 
-    with tabs[5]:
+    with tabs[6]:
         d = {k: v for k, v in diag.items() if k != "failures"}
         a, b, c, e = st.columns(4)
         a.metric("Requested", d["requested"])
