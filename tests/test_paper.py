@@ -80,3 +80,26 @@ def test_replay_includes_bar_forming_at_scan_time(tmp_path):
     bars = _bars(day, [(100, 100.2, 97.5, 97.8), (97.8, 98.0, 97.0, 97.5)])
     row = book.evaluate(Provider(bars)).iloc[0]
     assert row.status == "closed" and row.exit_reason == "stop-loss" and row.exit_time == "09:30"
+
+
+def test_one_minute_bars_resolve_target_before_stop(tmp_path):
+    day = "2026-12-17"
+    at = "2026-12-17T04:00:00+00:00"  # 09:30 IST
+    # 15m view: one bar touches both T1 (103) and the stop (98) -> stop-first guess
+    m15 = _bars(day, [(100, 103.5, 97.5, 98.5)])
+    # 1m view of the same bar: fill, rally through T1, then fall back
+    idx = pd.date_range(f"{day} 04:00", periods=4, freq="1min", tz="UTC")
+    m1 = pd.DataFrame({"open": [100, 101, 103.2, 100.5], "high": [101, 103.5, 103.3, 100.6],
+                       "low": [99.8, 100.9, 100.4, 97.5], "close": [101, 103.2, 100.5, 98.5]}, index=idx).assign(volume=1)
+
+    class OneMinute(Provider):
+        def history_between(self, code, interval, start, end):
+            assert interval == "1minute"
+            return m1
+
+    book = PaperBook(day, tmp_path)
+    book.record(_result([_signal("AAA", SignalAction.BUY)], at))
+    coarse = book.evaluate(Provider(m15)).iloc[0]
+    fine = book.evaluate(OneMinute(m15)).iloc[0]
+    assert coarse.bars == "15m" and coarse.exit_reason == "stop-loss" and coarse.net_pnl < 0
+    assert fine.bars == "1m" and bool(fine.t1_hit) and fine.exit_reason in ("breakeven stop", "trailing stop") and fine.net_pnl > 0

@@ -162,7 +162,7 @@ def render_paper(result, provider_name: str, enabled: bool):
         fig.update_layout(height=220, margin=dict(l=10, r=10, t=30, b=10), title="Realised P&L through the day (₹, IST)", yaxis_tickformat=",.0f")
         st.plotly_chart(fig, width="stretch")
     status_color = {"closed": "#57606a", "open": "#2f81f7"}
-    cols = ["time_ist", "mode", "symbol", "action", "qty", "entry_fill", "stop", "t1", "t2", "last", "status", "exit_reason", "exit_time", "t1_hit", "net_pnl"]
+    cols = ["time_ist", "mode", "symbol", "action", "qty", "entry_fill", "stop", "t1", "t2", "last", "status", "exit_reason", "exit_time", "t1_hit", "net_pnl", "bars"]
     st.dataframe(
         df[cols].style.map(lambda v: f"color: {'#1a7f37' if v > 0 else '#cf222e' if v < 0 else 'inherit'}; font-weight: 600"
                            if isinstance(v, (int, float)) and pd.notna(v) else "", subset=["net_pnl"])
@@ -176,7 +176,7 @@ def render_paper(result, provider_name: str, enabled: bool):
     )
     st.caption(
         f"{s['signals']} signals logged today · costs ₹{s['costs']:,.0f} · capital and risk from the sidebar at the time of each signal. "
-        "Replayed on closed 15-minute candles after each signal: 50% booked at Target 1, stop to entry, trailing stop, "
+        "Replayed on 1-minute candles after each signal (15-minute if unavailable; see 'bars'): 50% booked at Target 1, stop to entry, trailing stop, "
         "Intraday squared off at 15:20. Swing trades show today's mark-to-market. Paper results only; no orders are placed."
     )
 

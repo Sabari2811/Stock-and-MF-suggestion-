@@ -10,11 +10,31 @@ RISK = GlobalContext(regime=MarketRegime.HIGH_RISK, source="test")
 
 
 def uptrend(volume_mult=3.0):
-    return make_candles(n=150, drift=0.002, vol=0.001, last_volume_mult=volume_mult)
+    # Steady but not stretched (RSI ~74), so the overextension filter doesn't fire.
+    return make_candles(n=150, drift=0.001, vol=0.002, last_volume_mult=volume_mult)
 
 
 def downtrend(volume_mult=3.0):
-    return make_candles(n=150, drift=-0.002, vol=0.001, last_volume_mult=volume_mult)
+    return make_candles(n=150, drift=-0.001, vol=0.002, last_volume_mult=volume_mult, seed=2)
+
+
+def stretched_uptrend():
+    return make_candles(n=150, drift=0.002, vol=0.001, last_volume_mult=3.0)
+
+
+def test_stretched_move_is_not_chased_intraday():
+    s = evaluate("UP", stretched_uptrend(), Timeframe.INTRADAY, BULL, sector_score=70)
+    assert s.action == SignalAction.WATCH
+    assert any("stretched" in r for r in s.reasons)
+    dn = evaluate("DN", make_candles(n=150, drift=-0.002, vol=0.001, last_volume_mult=3.0), Timeframe.INTRADAY, BEAR)
+    assert dn.action == SignalAction.WATCH and any("stretched" in r for r in dn.reasons)
+
+
+def test_big_signal_candle_is_not_chased():
+    c = uptrend()
+    c.iloc[-1, c.columns.get_loc("high")] = c["close"].iloc[-1] * 1.03  # one huge candle
+    s = evaluate("UP", c, Timeframe.INTRADAY, BULL, sector_score=70)
+    assert s.action == SignalAction.WATCH and any("x ATR" in r for r in s.reasons)
 
 
 def test_strong_uptrend_with_volume_is_buy_in_bull_market():

@@ -22,8 +22,12 @@ _AUTO = object()
 WEIGHTS = {"technical": 0.55, "relative_strength": 0.15, "sector": 0.15, "market": 0.10, "news": 0.05}
 
 RULES = {
-    Timeframe.INTRADAY: {"buy": 68, "sell": 32, "min_rel_volume": 1.2, "sl_atr": 1.2},
-    Timeframe.SWING: {"buy": 66, "sell": 34, "min_rel_volume": 1.0, "sl_atr": 1.5},
+    # max_rsi_buy / min_rsi_sell / max_bar_atr: skip chasing a move that is already
+    # stretched (very high RSI, or the signal candle itself spans >= N x ATR).
+    Timeframe.INTRADAY: {"buy": 68, "sell": 32, "min_rel_volume": 1.2, "sl_atr": 1.2,
+                         "max_rsi_buy": 80, "min_rsi_sell": 20, "max_bar_atr": 2.0},
+    Timeframe.SWING: {"buy": 66, "sell": 34, "min_rel_volume": 1.0, "sl_atr": 1.5,
+                      "max_rsi_buy": None, "min_rsi_sell": None, "max_bar_atr": None},
 }
 
 
@@ -125,6 +129,16 @@ def risk_plan(price: float, atr_value: float | None, side: SignalAction, timefra
     )
 
 
+def _stretched_reason(rsi: float | None, bar_atr: float | None, rules: dict, side: str) -> str:
+    why = []
+    limit = rules["max_rsi_buy"] if side == "buy" else rules["min_rsi_sell"]
+    if rsi is not None and limit is not None and (rsi >= limit if side == "buy" else rsi <= limit):
+        why.append(f"RSI {rsi:.0f} is {'above' if side == 'buy' else 'below'} {limit}")
+    if bar_atr is not None and rules["max_bar_atr"] is not None and bar_atr >= rules["max_bar_atr"]:
+        why.append(f"the last candle spans {bar_atr:.1f}x ATR")
+    return f"Move already stretched ({' and '.join(why)}): don't chase, wait for a pullback."
+
+
 def evaluate(
     symbol: str,
     candles: pd.DataFrame,
@@ -179,6 +193,13 @@ def evaluate(
     reasons: list[str] = []
     volume_ok = rel_vol is not None and rel_vol >= rules["min_rel_volume"]
 
+    rsi_now = _num(last.rsi14)
+    atr_now = _num(last.atr14)
+    bar_atr = (float(last.high) - float(last.low)) / atr_now if atr_now else None
+    big_bar = rules["max_bar_atr"] is not None and bar_atr is not None and bar_atr >= rules["max_bar_atr"]
+    stretched_up = (rules["max_rsi_buy"] is not None and rsi_now is not None and rsi_now >= rules["max_rsi_buy"]) or big_bar
+    stretched_down = (rules["min_rsi_sell"] is not None and rsi_now is not None and rsi_now <= rules["min_rsi_sell"]) or big_bar
+
     at_upper = bool(upper_circuit) and price >= upper_circuit * 0.998
     at_lower = bool(lower_circuit) and price <= lower_circuit * 1.002
 
@@ -201,6 +222,9 @@ def evaluate(
         elif context.regime == MarketRegime.BEARISH and timeframe == Timeframe.SWING:
             action = SignalAction.ACCUMULATE
             reasons.append("Strong relative-strength leader in a bearish market: accumulate in small parts, no full BUY.")
+        elif stretched_up:
+            action = SignalAction.WATCH
+            reasons.append(_stretched_reason(rsi_now, bar_atr, rules, "buy"))
         elif timeframe == Timeframe.SWING and tech["breakout"] != 1 and score < 75:
             action = SignalAction.ACCUMULATE
             reasons.append("Uptrend intact without a fresh breakout: accumulate on dips inside the entry zone.")
@@ -214,6 +238,9 @@ def evaluate(
         elif context.regime == MarketRegime.BULLISH and (rs if rs is not None else 50) > 30:
             action = SignalAction.WATCH
             reasons.append("Bearish setup against a bullish market: shorting the tide is low-probability, wait.")
+        elif stretched_down:
+            action = SignalAction.WATCH
+            reasons.append(_stretched_reason(rsi_now, bar_atr, rules, "sell"))
         else:
             action = SignalAction.SELL
             reasons.append(f"Bearish trend with {rel_vol:.2f}x relative volume; composite score {score}.")

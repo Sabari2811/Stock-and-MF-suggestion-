@@ -1,5 +1,10 @@
 """Paper trading: log the scanner's actionable signals and replay them on live candles.
 
+Fills and exits are replayed on 1-minute candles when the provider has them, so
+the order of prices inside a 15-minute bar is known (a bar that touched both
+the stop and Target 1 is no longer guessed as a stop). Falls back to 15-minute
+bars with the conservative stop-first rule.
+
 Nothing here places orders. Each new BUY/SELL (Intraday) or BUY/ACCUMULATE
 (Swing) signal is stored once per day per symbol and side, sized with the
 dashboard's capital and risk settings. On every refresh the stored plans are
@@ -11,6 +16,8 @@ from __future__ import annotations
 
 import json
 import os
+import threading
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -28,7 +35,26 @@ TRADEABLE = {
 COST_PCT = {Timeframe.INTRADAY: 0.06 + 0.10, Timeframe.SWING: 0.25 + 0.10}
 # Swing plans allow 3 sessions to fill; on today's 15-minute bars give the whole day.
 SWING_FILL_BARS_INTRADAY_DATA = 1000
-BAR = pd.Timedelta(minutes=15)
+BAR = {"15m": pd.Timedelta(minutes=15), "1m": pd.Timedelta(minutes=1)}
+# Fill windows expressed in bars of each size (Intraday: 4 x 15m = 60 x 1m).
+FILL_BARS = {
+    "15m": {Timeframe.INTRADAY: trade_plan.FILL_WINDOW_BARS[Timeframe.INTRADAY], Timeframe.SWING: SWING_FILL_BARS_INTRADAY_DATA},
+    "1m": {Timeframe.INTRADAY: trade_plan.FILL_WINDOW_BARS[Timeframe.INTRADAY] * 15, Timeframe.SWING: SWING_FILL_BARS_INTRADAY_DATA},
+}
+SESSION_UTC = ("03:45", "10:00")
+_window_lock = threading.Lock()
+
+
+@contextmanager
+def _fill_window(bars: str):
+    with _window_lock:
+        saved = dict(trade_plan.FILL_WINDOW_BARS)
+        trade_plan.FILL_WINDOW_BARS.update(FILL_BARS[bars])
+        try:
+            yield
+        finally:
+            trade_plan.FILL_WINDOW_BARS.clear()
+            trade_plan.FILL_WINDOW_BARS.update(saved)
 
 
 def paper_dir() -> Path:
@@ -95,11 +121,26 @@ class PaperBook:
         return pd.DataFrame(rows)
 
 
-def _candles(provider, signal: dict) -> pd.DataFrame:
+def _code(provider, signal: dict) -> str:
     symbol = signal["symbol"]
     if hasattr(provider, "resolve_symbol"):
         symbol = provider.resolve_symbol(symbol, signal.get("exchange", "NSE"))
-    return provider.history(symbol, "intraday")
+    return symbol
+
+
+def _candles(provider, signal: dict, day: str) -> tuple[pd.DataFrame, str]:
+    """1-minute candles for the day when available, else the 15-minute history."""
+    code = _code(provider, signal)
+    if hasattr(provider, "history_between"):
+        start = pd.Timestamp(f"{day} {SESSION_UTC[0]}", tz="UTC")
+        end = min(pd.Timestamp(f"{day} {SESSION_UTC[1]}", tz="UTC"), pd.Timestamp.now(tz="UTC"))
+        try:
+            m1 = provider.history_between(code, "1minute", start.to_pydatetime(), end.to_pydatetime())
+            if m1 is not None and not m1.empty:
+                return m1, "1m"
+        except Exception:
+            pass  # fall back to 15-minute bars
+    return provider.history(code, "intraday"), "15m"
 
 
 def replay(signal: dict, provider, day: str) -> dict:
@@ -112,27 +153,24 @@ def replay(signal: dict, provider, day: str) -> dict:
         "regime": signal["regime"], "qty": r.get("quantity"), "entry_low": r.get("entry_low"),
         "entry_high": r.get("entry_high"), "stop": r.get("stop_loss"), "t1": r.get("target_1"), "t2": r.get("target_2"),
         "entry_fill": None, "last": signal.get("price"), "status": "waiting", "exit_reason": None,
-        "exit_time": None, "t1_hit": None, "r": None, "gross_pnl": None, "costs": None, "net_pnl": None,
+        "exit_time": None, "t1_hit": None, "r": None, "gross_pnl": None, "costs": None, "net_pnl": None, "bars": None,
     }
     try:
-        candles = _candles(provider, signal)
+        candles, bars = _candles(provider, signal, day)
     except Exception as exc:  # one bad symbol must not break the book
         return {**base, "status": f"data error: {type(exc).__name__}"}
     # Include the 15-minute bar that was still forming when the signal was seen,
     # so a fill or stop in the first minutes after the scan is not missed.
-    after = candles[candles.index + BAR > pd.Timestamp(signal["scanned_at"])]
+    base["bars"] = bars
+    after = candles[candles.index + BAR[bars] > pd.Timestamp(signal["scanned_at"])]
     after = after[after.index.tz_convert(IST).date == pd.Timestamp(day).date()]
     if after.empty:
         return base
     base["last"] = float(after["close"].iloc[-1])
     if tf == Timeframe.SWING:
         plan = plan.model_copy(update={"max_hold_bars": None, "max_hold_after_t1_bars": None})
-    saved = trade_plan.FILL_WINDOW_BARS[Timeframe.SWING]
-    trade_plan.FILL_WINDOW_BARS[Timeframe.SWING] = SWING_FILL_BARS_INTRADAY_DATA
-    try:
+    with _fill_window(bars):
         res = trade_plan.simulate(plan, SignalAction(signal["action"]), tf, after)
-    finally:
-        trade_plan.FILL_WINDOW_BARS[Timeframe.SWING] = saved
     if res["status"] in ("not_filled", "no_trade"):
         missed = "entry not reached yet" if tf == Timeframe.SWING else "not filled (entry zone missed)"
         return {**base, "status": missed, "gross_pnl": 0.0, "costs": 0.0, "net_pnl": 0.0}
