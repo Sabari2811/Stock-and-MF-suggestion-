@@ -5,7 +5,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from stock_engine import analyst, backtest, intraday, panel, store, strategies, suggest, universe
+from stock_engine import analyst, backtest, deals, intraday, panel, store, strategies, suggest, universe
 from stock_engine.nse_mcp import NseClient, NseError
 from stock_engine.panel import Panel
 from stock_engine.strategies import LongTermRules, SwingRules
@@ -145,6 +145,23 @@ def test_client_retries_then_raises(monkeypatch):
     replies[:] = [R(200, {"result": {"content": [{"text": "NullPointer"}], "isError": True}})]
     with pytest.raises(NseError):
         c.call("u", "t")
+
+
+def test_large_deals_net_out_traders_and_replace_a_reread_day():
+    head = "Date,Symbol,Security Name,Client Name,Buy/Sell,Quantity Traded,Trade Price / Wght. Avg. Price,Remarks\n"
+    rows = deals.parse(head + "\n".join([
+        "23-DEC-2026,AAA,Aaa Ltd,BIG  FUND,BUY,2000000,100.00,-", "23-DEC-2026,AAA,Aaa Ltd,OWNER,SELL,\"2,000,000\",100.00,-",
+        "23-DEC-2026,BBB,Bbb Ltd,TRADER,BUY,5000000,100.00,-", "23-DEC-2026,BBB,Bbb Ltd,TRADER,SELL,4900000,100.00,-"]))
+    s = store.Store(":memory:")
+    s.save_deals("bulk", rows)
+    s.save_deals("bulk", rows)
+    assert len(s.deals()) == 4
+    (d,) = deals.big_buyers(s.deals(), pd.DatetimeIndex(["2026-12-23", "2026-12-24"]))
+    assert (d["symbol"], d["bought_crore"], d["buyers"][0]["client"], d["sellers"][0]["client"]) == ("AAA", 20, "BIG FUND", "OWNER")
+    assert deals.big_buyers(s.deals(), pd.bdate_range("2026-12-24", periods=6)) == []  # too old
+    assert deals.parse(head + "NO RECORDS,,,,,,,") == []
+    with pytest.raises(ValueError):
+        deals.parse("<html></html>")
 
 
 # Strategies -------------------------------------------------------------------

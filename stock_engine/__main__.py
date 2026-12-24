@@ -9,7 +9,7 @@ from zoneinfo import ZoneInfo
 
 import pandas as pd
 
-from stock_engine import analyst, backtest, fundamentals, intraday, suggest
+from stock_engine import analyst, backtest, deals, fundamentals, intraday, suggest
 from stock_engine.nse_mcp import NseClient
 from stock_engine.panel import build
 from stock_engine.rules import MOMENTUM, SWING, UNDERVALUED
@@ -18,6 +18,7 @@ from stock_engine.strategies import liquid
 
 OUTPUT = Path("output")
 IND_KEYS = Path("data/ind_keys.json")
+DEALS_SHOWN = 25
 LISTED = 10  # per swing category, as many as the backtest ever holds at once
 
 
@@ -41,6 +42,7 @@ def main() -> None:
         # NSE keeps five years, counted from today.
         symbols = update(store, NseClient(), today - timedelta(days=5 * 365), today)
         fundamentals.update(store, symbols, today.isoformat())
+        deals.update(store)
         return
 
     panel = build(store, whole_market=args.command == "suggest")
@@ -63,6 +65,10 @@ def make_suggestions(store: Store, panel, capital: float) -> None:
     hits = intraday.scan(list(tradable.index[tradable]), day)
     if hits is not None:
         lists["breakout-15m"] = suggest.swing_ideas(panel, SWING["breakout"], capital, only=hits)
+    bought = deals.big_buyers(store.deals(), panel.close.index)
+    crore = {d["symbol"]: d["bought_crore"] for d in bought if tradable.get(d["symbol"], False)}
+    found = suggest.swing_ideas(panel, SWING["breakout"], capital, only={s: {"bought_crore": x} for s, x in crore.items()})
+    lists["large-deals"] = sorted(found, key=lambda i: -i["bought_crore"])
     for name, ideas in lists.items():
         lists[name] = ideas = ideas[:LISTED]
         suggest.record(OUTPUT / "journal.csv", panel, name, ideas)
@@ -73,7 +79,7 @@ def make_suggestions(store: Store, panel, capital: float) -> None:
     symbols = {i["symbol"] for ideas in lists.values() for i in ideas}
     reviews = {s: analyst.review(panel, s, typical, accounts, actions) for s in sorted(symbols)}
     out = {"date": str(day.date()), "considered": int(tradable.sum()), "categories": lists, "reviews": reviews,
-           "top": suggest.top_picks(lists, reviews)}
+           "deals": bought[:DEALS_SHOWN], "top": suggest.top_picks(lists, reviews)}
     # The dashboard needs IND Money's id for each stock; `data/ind_keys.json` maps symbol to id.
     keys = json.loads(IND_KEYS.read_text()) if IND_KEYS.exists() else {}
     out["keys"] = {s: keys[s] for s in reviews if s in keys}
