@@ -8,7 +8,7 @@ import pandas as pd
 
 from stock_engine.panel import Panel
 from stock_engine.strategies import (
-    LongTermRules, SwingRules, liquid, long_term_scores, market_ok, swing_signals,
+    LongTermRules, SwingRules, liquid, long_term_scores, market_ok, swing_signals, value_scores,
 )
 
 # Per side, as a fraction of traded value: STT 0.1%, exchange/SEBI/stamp/GST/DP about 0.02%,
@@ -155,9 +155,16 @@ def equal_weight(p: Panel, start=None, end=None) -> pd.Series:
     return (1 + returns.mean(axis=1).fillna(0)).loc[start:end].cumprod()
 
 
-def long_term(p: Panel, rules: LongTermRules, start=None, end=None, capital=1_000_000) -> Result:
+def long_term(p: Panel, rules: LongTermRules, start=None, end=None) -> Result:
+    return monthly(p, long_term_scores(p, rules), rules, start, end)
+
+
+def undervalued(p: Panel, rules: LongTermRules, start=None, end=None) -> Result:
+    return monthly(p, value_scores(p), rules, start, end)
+
+
+def monthly(p: Panel, scores: pd.DataFrame, rules: LongTermRules, start=None, end=None, capital=1_000_000) -> Result:
     """Review monthly. Each new name gets 1/holdings of the portfolio; unfilled slots stay in cash."""
-    scores = long_term_scores(p, rules)
     dates = p.close.index
     in_range = dates[(dates >= pd.Timestamp(start or dates[0])) & (dates <= pd.Timestamp(end or dates[-1]))]
     can_buy = market_ok(p, 200) if rules.market_filter else pd.Series(True, index=dates)

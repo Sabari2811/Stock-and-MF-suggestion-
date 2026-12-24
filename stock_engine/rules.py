@@ -1,9 +1,16 @@
-"""The rules in use. Change them here and both backtests and suggestions follow.
+"""The categories in use. Change them here and both backtests and suggestions follow.
 
-Chosen on 2023-24 data only, from four swing and three long-term variants, then checked
-once on 2025-26. If you tune them again, 2025-26 is no longer an unseen test.
+Pullback and momentum were chosen on 2023-24 data. The dry-up, breakout and support rules were
+written down once and not tuned. All have now been checked on 2025-26, so any further tuning
+needs fresh data to test on.
 """
 from stock_engine.strategies import LongTermRules, SwingRules
 
-SWING = SwingRules(setup="pullback", stop_atr=2.0, target_r=None, trail_atr=3.0, max_days=60)
-LONG_TERM = LongTermRules(lookbacks=(252,), holdings=15, keep_within=30, market_filter=True)
+
+def _swing(setup: str) -> SwingRules:
+    return SwingRules(setup=setup, stop_atr=2.0, target_r=None, trail_atr=3.0, max_days=60)
+
+
+SWING = {name: _swing(name) for name in ("dry-up", "breakout", "support", "pullback")}
+MOMENTUM = LongTermRules(lookbacks=(252,), holdings=15, keep_within=30, market_filter=True)
+UNDERVALUED = LongTermRules(holdings=15, keep_within=30)
