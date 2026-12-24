@@ -5,7 +5,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from stock_engine import analyst, backtest, deals, intraday, panel, price_action, store, strategies, suggest, universe
+from stock_engine import analyst, backtest, chart_patterns, deals, intraday, panel, price_action, store, strategies, suggest, universe
 from stock_engine.nse_mcp import NseClient, NseError
 from stock_engine.panel import Panel
 from stock_engine.strategies import LongTermRules, SwingRules
@@ -180,7 +180,7 @@ def random_panel(n=6, seed=1):
     return p
 
 
-@pytest.mark.parametrize("setup", ["breakout", "pullback", "support", "price-action"])
+@pytest.mark.parametrize("setup", ["breakout", "pullback", "support", "price-action", "chart-patterns"])
 def test_signals_do_not_change_when_the_future_is_removed(setup):
     p = random_panel()
     cut = 330
@@ -342,6 +342,47 @@ def test_reversal_patterns_break_their_neckline():
     assert "Double bottom" in patterns_on(double, -1, volume=loud(len(double), len(double) - 1))[0]
     shoulders = leg(130, 105, 112, 98, 112, 105, 111) + [111.5, 114]
     assert "Inverse head and shoulders" in patterns_on(shoulders, -1, volume=loud(len(shoulders), len(shoulders) - 1))[0]
+
+
+def shape_on(path, heavy=True):
+    """The pattern on the last candle of a path whose ATR is 2."""
+    f = pd.DataFrame(dict(zip(["open", "high", "low", "close"], one_stock(path))))
+    flat = f["close"] * 0
+    return chart_patterns.latest(f, flat + 2, flat + (3 if heavy else 1), chart_patterns.DAILY)
+
+
+ASCENDING = leg(92, 110, 100, 110, 103, 110, 106, steps=6) + [107, 108]
+SYMMETRICAL = leg(92, 114, 94, 111, 97, 108, 101, steps=6)
+
+
+def test_triangles_form_then_break_out_on_volume():
+    forming = shape_on(ASCENDING)
+    assert (forming.name, forming.status) == ("Ascending triangle", "forming")
+    assert forming.level == pytest.approx(110.1) and forming.stop == pytest.approx(108.1)
+    assert shape_on(ASCENDING + [112]).status == "breakout"
+    assert shape_on(ASCENDING + [112], heavy=False) is None
+    assert shape_on(SYMMETRICAL).name == "Symmetrical triangle"
+    assert shape_on(leg(92, 110, 90, 110, 88, 110, 86, 100, steps=6)) is None  # lines that spread apart
+
+
+def test_flag_needs_a_sharp_rise_and_a_shallow_rest():
+    base = [100, 100.5] * 15
+    rest = [118, 117.5, 117, 116.5, 116, 115.5]
+    pole = [104, 108, 112, 116, 120]
+    assert (shape_on(base + pole + rest).name, shape_on(base + pole + rest).status) == ("Bull flag", "forming")
+    assert shape_on(base + pole + rest + [120]).status == "breakout"
+    assert shape_on(base + pole + [116, 112, 108, 104, 103, 103]) is None
+    assert shape_on(base + [101, 102, 103, 104, 105] + [104.5, 104, 103.8, 103.5, 103.2]) is None
+
+
+def test_shape_ideas_plan_a_forming_pattern_from_its_line():
+    n = 200
+    path = [90 + 0.01 * i for i in range(n)] + ASCENDING
+    p = make_panel({"A": path})
+    (idea,) = suggest.shape_ideas(p, SwingRules(target_r=3), 100_000, {})
+    shape = idea["shapes"][0]
+    assert (shape["timeframe"], shape["status"]) == ("daily", "forming")
+    assert idea["stop_loss"] < idea["close"] < idea["entry"] == shape["level"] < idea["target"]
 
 
 def test_weekly_candle_waits_for_the_end_of_the_week():

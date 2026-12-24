@@ -6,11 +6,14 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+from stock_engine import chart_patterns
 from stock_engine.backtest import choose, manage, open_position
+from stock_engine.intraday import volume_ratio
 from stock_engine.panel import Panel
-from stock_engine.price_action import names
+from stock_engine.price_action import names, weekly_candles
 from stock_engine.strategies import (
-    LongTermRules, SwingRules, SwingSignals, atr, long_term_scores, market_ok, swing_signals, value_scores,
+    MAX_RISK_ATR, MIN_RISK_ATR, LongTermRules, SwingRules, SwingSignals, atr, average_range, liquid, long_term_scores,
+    market_ok, swing_signals, value_scores,
 )
 
 JOURNAL_COLUMNS = ["date", "category", "symbol", "close", "atr", "risk"]
@@ -70,6 +73,74 @@ def swing_ideas(p: Panel, rules: SwingRules, capital: float, only: dict | None =
             **(only[s] if only else {}),
         })
     return ideas
+
+
+def _shapes(day: dict, week: dict, minutes: pd.DataFrame | None, a: float) -> list[tuple]:
+    """Triangles and flags on one stock: (timeframe, pattern, volume ratio, time of a 15-minute breakout)."""
+    out = []
+    close = day["close"].iloc[-1]
+    for timeframe, f, shape in (("daily", day, chart_patterns.DAILY), ("weekly", week, chart_patterns.WEEKLY)):
+        f = pd.DataFrame(f).dropna(subset="close")
+        if len(f) < 25:
+            continue
+        ratio = f["volume"] / f["volume"].rolling(20).mean().shift(1)
+        hit = chart_patterns.latest(f, average_range(f["high"], f["low"], f["close"]), ratio, shape)
+        if hit and timeframe == "weekly":  # the week may have closed days ago
+            above = close > hit.level
+            if above != (hit.status == "breakout") or close > f["close"].iloc[-1] + a:
+                hit = None
+        if hit:
+            out.append((timeframe, hit, ratio.iloc[-1], None))
+    if minutes is not None and len(minutes) >= 50:
+        ratio = volume_ratio(minutes)
+        found = chart_patterns.in_session(
+            minutes, average_range(minutes["high"], minutes["low"], minutes["close"]), ratio, chart_patterns.MINUTES_15)
+        # NSE's official close is an average of the last half hour, so it can differ from the last candle.
+        if found and (close > found[0].level) == (found[0].status == "breakout"):
+            out.append(("15-minute", found[0], ratio[found[1]], found[1]))
+    return out
+
+
+def shape_ideas(p: Panel, rules: SwingRules, capital: float, minutes: dict[str, pd.DataFrame]) -> list[dict]:
+    """Stocks with a triangle or flag, broken out or still forming. Every pattern carries its own
+    plan; the stock's own figures repeat the first one's. Breakouts come first, then by strength."""
+    sig = swing_signals(p, rules)
+    day = p.close.index[-1]
+    if not market_ok(p, 50).loc[day]:
+        return []
+    ok = (liquid(p) & p.sound).loc[day]
+    columns = list(ok.index[ok])
+    week = weekly_candles(p, columns)
+    nifty = p.benchmark.iloc[-1] / p.benchmark.iloc[-61] - 1
+    ideas = []
+    for s in columns:
+        close, a, rank = float(p.close.at[day, s]), float(sig.atr.at[day, s]), float(sig.rank.at[day, s])
+        if np.isnan(a) or np.isnan(rank):
+            continue
+        found = _shapes({f: getattr(p, f)[s] for f in week}, {f: t[s] for f, t in week.items()}, minutes.get(s), a)
+        shapes = []
+        for timeframe, hit, ratio, at in found:
+            broke = hit.status == "breakout"
+            entry = close if broke else hit.level  # a forming pattern is bought only once it breaks
+            risk = max(entry - hit.stop, MIN_RISK_ATR * a)
+            if risk > MAX_RISK_ATR * a:
+                continue
+            shapes.append({
+                "timeframe": timeframe, "name": hit.name, "group": chart_patterns.GROUP[hit.name], "status": hit.status,
+                "level": round(hit.level, 2), "volume_ratio": None if np.isnan(ratio) else round(float(ratio), 1),
+                **({"time": at.strftime("%H:%M")} if broke and at is not None else {}),
+                "entry": round(entry, 2), **_plan(entry, a, risk, rules, capital),
+            })
+        if not shapes:
+            continue
+        shapes.sort(key=lambda x: x["status"] != "breakout")  # stable: daily, weekly, 15-minute
+        plan = {k: shapes[0][k] for k in ("entry", "buy_up_to", "stop_loss", "target", "max_days", "quantity")}
+        ideas.append({
+            "symbol": s, "score": round(rank, 2), "close": round(close, 2),
+            "beat_nifty_60d_pct": round(100 * float(close / p.close[s].iloc[-61] - 1 - nifty), 1),
+            "daily_range_pct": round(100 * a / close, 1), **_facts(p, s), **plan, "shapes": shapes,
+        })
+    return sorted(ideas, key=lambda i: (i["shapes"][0]["status"] != "breakout", -i["score"]))
 
 
 def momentum_ideas(p: Panel, rules: LongTermRules, capital: float) -> list[dict]:

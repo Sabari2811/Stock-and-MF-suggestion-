@@ -6,7 +6,7 @@ from dataclasses import dataclass, field
 import numpy as np
 import pandas as pd
 
-from stock_engine import price_action
+from stock_engine import chart_patterns, price_action
 from stock_engine.panel import Panel
 
 MIN_DAILY_VALUE = 25e7  # Rs 25 crore median traded per day, so orders can be filled
@@ -44,7 +44,7 @@ def market_ok(p: Panel, days: int) -> pd.Series:
 # Swing ----------------------------------------------------------------------
 @dataclass(frozen=True)
 class SwingRules:
-    setup: str = "breakout"  # or "pullback", "dry-up", "support", "price-action"
+    setup: str = "breakout"  # or "pullback", "dry-up", "support", "price-action", "chart-patterns"
     stop_atr: float = 2.0
     target_r: float | None = 2.0  # profit target as a multiple of the risk; None = trail only
     trail_atr: float | None = None  # stop follows the highest close by this many ATRs
@@ -59,7 +59,7 @@ class SwingSignals:
     atr: pd.DataFrame
     checks: dict[str, pd.DataFrame]  # every condition, for explanations
     risk: pd.DataFrame  # rupees between the entry and its first stop
-    patterns: dict[str, dict[str, pd.DataFrame]] = field(default_factory=dict)  # price action only, by timeframe
+    patterns: dict[str, dict[str, pd.DataFrame]] = field(default_factory=dict)  # pattern setups only, by timeframe
 
 
 def swing_signals(p: Panel, rules: SwingRules) -> SwingSignals:
@@ -77,7 +77,11 @@ def swing_signals(p: Panel, rules: SwingRules) -> SwingSignals:
     }
     turned_up = c > p.high.shift(1)
     if rules.setup == "price-action":
-        return _price_action(p, a, strength / (a / c), checks | {"not loss-making": p.sound})
+        scans = [lambda x, r, f=f: price_action.scan(x, r, f) for f in (price_action.DAILY, price_action.WEEKLY)]
+        return _on_patterns(p, a, strength / (a / c), checks | {"not loss-making": p.sound}, *scans)
+    if rules.setup == "chart-patterns":
+        scans = [lambda x, r, f=f: chart_patterns.breakouts(x, r, f) for f in (chart_patterns.DAILY, chart_patterns.WEEKLY)]
+        return _on_patterns(p, a, strength / (a / c), checks | {"not loss-making": p.sound}, *scans)
     if rules.setup == "breakout":
         checks |= uptrend | {
             "highest close in 50 days": c > c.rolling(50).max().shift(1),
@@ -125,28 +129,33 @@ def _all(checks: dict[str, pd.DataFrame]) -> pd.DataFrame:
     return out
 
 
-def _price_action(p: Panel, a: pd.DataFrame, rank: pd.DataFrame, checks: dict) -> SwingSignals:
+MIN_RISK_ATR = 1.5  # a tighter stop would be hit by ordinary noise
+MAX_RISK_ATR = 5
+
+
+def _on_patterns(p: Panel, a: pd.DataFrame, rank: pd.DataFrame, checks: dict, scan_daily, scan_weekly) -> SwingSignals:
+    """Signals from a pattern scan. A scan returns tables with at least the `level` and the `stop`."""
     c = p.close
     columns = c.columns[checks["liquid"].any()]
     daily = {f: getattr(p, f)[columns] for f in ("open", "high", "low", "close", "volume")}
     weekly = price_action.weekly_candles(p, columns)
-    found = {"daily": price_action.scan(daily, a[columns], price_action.DAILY)}
-    week = price_action.scan(weekly, average_range(weekly["high"], weekly["low"], weekly["close"]), price_action.WEEKLY)
+    found = {"daily": scan_daily(daily, a[columns])}
+    week = scan_weekly(weekly, average_range(weekly["high"], weekly["low"], weekly["close"]))
     # A weekly pattern stays open for the week after it, unless the price falls back or runs away.
     signal_close = weekly["close"]
-    week = {f: t.reindex(c.index).ffill(limit=4) for f, t in week.items()}
-    signal_close = signal_close.reindex(c.index).ffill(limit=4)
+    week = {f: t.reindex(c.index, method="ffill", limit=4) for f, t in week.items()}
+    signal_close = signal_close.reindex(c.index, method="ffill", limit=4)
     live = (c[columns] > week["level"]) & (c[columns] <= signal_close + a[columns])
     found["weekly"] = {f: t.where(live) for f, t in week.items()}
 
     found = {k: {f: t.reindex(columns=c.columns) for f, t in v.items()} for k, v in found.items()}
-    on = {k: v["bits"] > 0 for k, v in found.items()}
+    on = {k: v["level"].notna() for k, v in found.items()}
     risk = c - found["daily"]["stop"].where(on["daily"], found["weekly"]["stop"])
     checks |= {
         "a daily or weekly pattern": on["daily"] | on["weekly"],
-        "stop within 5 ATR": risk <= 5 * a,
+        "stop within 5 ATR": risk <= MAX_RISK_ATR * a,
     }
-    risk = risk.clip(lower=1.5 * a)  # a tighter stop would be hit by ordinary noise
+    risk = risk.clip(lower=MIN_RISK_ATR * a)
     return SwingSignals(_all(checks) & a.notna(), rank, a, checks, risk, found)
 
 
