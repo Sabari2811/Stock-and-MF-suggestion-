@@ -19,6 +19,7 @@ from stock_engine.strategies import liquid
 OUTPUT = Path("output")
 IND_KEYS = Path("data/ind_keys.json")
 DEALS_SHOWN = 25
+SHAPES_LISTED = 60
 LISTED = 10  # per swing category, as many as the backtest ever holds at once
 
 
@@ -59,10 +60,11 @@ def main() -> None:
 
 def make_suggestions(store: Store, panel, capital: float) -> None:
     day = panel.close.index[-1]
-    lists = {name: suggest.swing_ideas(panel, rules, capital) for name, rules in SWING.items()}
+    lists = {name: suggest.swing_ideas(panel, rules, capital) for name, rules in SWING.items() if name != "chart-patterns"}
     tradable = liquid(panel).loc[day] & panel.sound.loc[day]
-    hits = intraday.scan(list(tradable.index[tradable]), day)
-    if hits is not None:
+    minutes = intraday.fetch(list(tradable.index[tradable]), day)
+    if minutes is not None:
+        hits = {s: hit for s, f in minutes.items() if (hit := intraday.breakout(f))}
         lists["breakout-15m"] = suggest.swing_ideas(panel, SWING["breakout"], capital, only=hits)
     bought = deals.big_buyers(store.deals(), panel.close.index)
     crore = {d["symbol"]: d["bought_crore"] for d in bought if tradable.get(d["symbol"], False) and not d["transfer"]}
@@ -71,14 +73,20 @@ def make_suggestions(store: Store, panel, capital: float) -> None:
     for name, ideas in lists.items():
         lists[name] = ideas = ideas[:LISTED]
         suggest.record(OUTPUT / "journal.csv", panel, name, ideas)
+    # Kept out of the top picks: many are still forming, and the breakouts lost money in both tests.
+    shapes = suggest.shape_ideas(panel, SWING["chart-patterns"], capital, minutes or {})
+    suggest.record(OUTPUT / "journal.csv", panel, "chart-patterns", [i for i in shapes if i["shapes"][0]["status"] == "breakout"])
     lists["momentum"] = suggest.momentum_ideas(panel, MOMENTUM, capital)
     lists["undervalued"] = suggest.undervalued_ideas(panel, UNDERVALUED, capital)
+
+    top_lists = dict(lists)
+    lists["chart-patterns"] = shapes[:SHAPES_LISTED]
 
     typical, accounts, actions = analyst.typical_pe(panel), store.accounts(), store.actions()
     symbols = {i["symbol"] for ideas in lists.values() for i in ideas}
     reviews = {s: analyst.review(panel, s, typical, accounts, actions) for s in sorted(symbols)}
     out = {"date": str(day.date()), "considered": int(tradable.sum()), "categories": lists, "reviews": reviews,
-           "deals": bought[:DEALS_SHOWN], "top": suggest.top_picks(lists, reviews)}
+           "deals": bought[:DEALS_SHOWN], "minutes": {"covered": len(minutes or {}), "of": int(tradable.sum())}, "top": suggest.top_picks(top_lists, reviews)}
     # The dashboard needs IND Money's id for each stock; `data/ind_keys.json` maps symbol to id.
     keys = json.loads(IND_KEYS.read_text()) if IND_KEYS.exists() else {}
     out["keys"] = {s: keys[s] for s in reviews if s in keys}
