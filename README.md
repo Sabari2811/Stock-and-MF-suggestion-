@@ -56,7 +56,7 @@ company whose latest accounts show a loss.
 | 15-minute breakout | a 15-minute close above the last 5 sessions' high on 2x volume, still above at the close |
 | Support bounce | touched a year-old floor or a rising 200-day average, then closed above the previous high |
 | Pullback | uptrend, beating NIFTY, dipped to the 20-day average and turned up, RSI below 65 |
-| Large deals | one client's net purchases reach Rs 10 crore in the last 5 sessions |
+| Large deals | one client's net purchases reach Rs 10 crore in the last 5 sessions, leaving out transfers within one group |
 | Momentum | top 15 by 12-month return (skipping the last month) divided by volatility |
 | Undervalued | profit not falling, good return on equity, modest debt, cash generated, P/E below the median of its kind |
 

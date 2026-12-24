@@ -147,6 +147,13 @@ def test_client_retries_then_raises(monkeypatch):
         c.call("u", "t")
 
 
+def test_large_deals_spot_a_transfer_within_one_group():
+    clients = pd.Series({"VALIANT MASTER FUND": 87.7, "VALIANT MAURITIUS": -87.7, "ACME FUND": 20.0, "ACME LTD": -90.0})
+    assert deals.is_transfer(clients[["VALIANT MASTER FUND"]], clients)
+    assert not deals.is_transfer(clients[["ACME FUND"]], clients)
+    assert not deals.is_transfer(clients[["VALIANT MASTER FUND", "ACME FUND"]], clients)
+
+
 def test_large_deals_net_out_traders_and_replace_a_reread_day():
     head = "Date,Symbol,Security Name,Client Name,Buy/Sell,Quantity Traded,Trade Price / Wght. Avg. Price,Remarks\n"
     rows = deals.parse(head + "\n".join([
