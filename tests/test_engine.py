@@ -5,7 +5,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from stock_engine import analyst, backtest, deals, intraday, panel, store, strategies, suggest, universe
+from stock_engine import analyst, backtest, deals, intraday, panel, price_action, store, strategies, suggest, universe
 from stock_engine.nse_mcp import NseClient, NseError
 from stock_engine.panel import Panel
 from stock_engine.strategies import LongTermRules, SwingRules
@@ -180,7 +180,7 @@ def random_panel(n=6, seed=1):
     return p
 
 
-@pytest.mark.parametrize("setup", ["breakout", "pullback", "support"])
+@pytest.mark.parametrize("setup", ["breakout", "pullback", "support", "price-action"])
 def test_signals_do_not_change_when_the_future_is_removed(setup):
     p = random_panel()
     cut = 330
@@ -202,7 +202,7 @@ def replay(monkeypatch, bars_after_signal, rules=SwingRules(max_gap_atr=5)):
     p = make_panel({"A": c["A"].tolist()}, open=o, high=h, low=l, close=c)
     entry = c.notna() & False
     entry.iloc[5] = True
-    fake = strategies.SwingSignals(entry, c * 0 + 1, c * 0 + 5, {})
+    fake = strategies.SwingSignals(entry, c * 0 + 1, c * 0 + 5, {}, c * 0 + rules.stop_atr * 5)
     monkeypatch.setattr(backtest, "swing_signals", lambda *_: fake)
     return backtest.swing(p, rules)
 
@@ -272,11 +272,11 @@ def test_journal_records_once_and_tracks_with_backtest_rules(tmp_path):
     past = Panel(**{f: getattr(p, f).iloc[:20] for f in panel.FIELDS + ["member", "benchmark", "sound"]})
     path = tmp_path / "journal.csv"
     for _ in range(2):
-        suggest.record(path, past, "breakout", [{"symbol": "A"}])
+        suggest.record(path, past, "breakout", [{"symbol": "A", "close": 104.0, "stop_loss": 100.0}])
     journal = suggest.read_journal(path)
     assert len(journal) == 1
-    assert suggest.track(journal, past, SwingRules())["status"][0] == "waiting for the next session"
-    done = suggest.track(journal, p, SwingRules(max_gap_atr=3)).iloc[0]
+    assert suggest.track(journal, past, {}, SwingRules())["status"][0] == "waiting for the next session"
+    done = suggest.track(journal, p, {"breakout": SwingRules(max_gap_atr=50)}, SwingRules(max_gap_atr=0)).iloc[0]
     assert done.status == "target" and done.return_pct > 0
 
 
@@ -295,6 +295,62 @@ def test_top_picks_prefer_more_checks_passed_then_more_categories():
     picks = suggest.top_picks(lists, reviews)
     assert [i["symbol"] for i in picks] == ["B", "A", "C"]  # D has too few answers to judge
     assert picks[0]["categories"] == ["breakout", "momentum"]
+
+
+def one_stock(closes, volume=None):
+    """Candles that open at the previous close, with an ATR of 2 throughout."""
+    c = np.array(closes, float)
+    o = np.r_[c[0], c[:-1]]
+    v = np.full(len(c), 100.0) if volume is None else np.array(volume, float)
+    return o, np.maximum(o, c) + 0.1, np.minimum(o, c) - 0.1, c, v, np.full(len(c), 2.0)
+
+
+def patterns_on(closes, at, **kw):
+    bits, level, stop, _ = price_action.find(*one_stock(closes, **kw), price_action.DAILY)
+    return price_action.names(bits[at]), level[at], stop[at]
+
+
+def leg(*turns, steps=8):
+    """Straight price legs between turning points."""
+    return [turns[0]] + [x for a, b in zip(turns, turns[1:]) for x in np.linspace(a, b, steps + 1)[1:]]
+
+
+def loud(n, *days):
+    return [300 if i in days else 100 for i in range(n)]
+
+
+def test_breakout_needs_two_touches_and_volume_then_retest():
+    path = leg(90, 100, 92, 100, 92, 100, 95) + [97, 99, 102, 101.5, 101, 100.3, 100.2, 103]
+    day = path.index(102)
+    names, level, stop = patterns_on(path, day, volume=loud(len(path), day))
+    assert "Resistance breakout" in names and level == pytest.approx(100.1) and stop == pytest.approx(98.1)
+    assert patterns_on(path, day)[0] == []  # no volume, no breakout
+    assert patterns_on(path, -1, volume=loud(len(path), day))[0] == ["Breakout and retest"]
+    once = leg(90, 80, 100, 95, 85) + [92, 99, 102]
+    assert "Resistance breakout" not in patterns_on(once, -1, volume=loud(len(once), len(once) - 1))[0]
+
+
+def test_support_bounce_needs_a_level_that_never_broke():
+    held = leg(110, 100, 110, 100, 108, 100.3) + [102, 103]
+    assert "Support bounce" in patterns_on(held, -2)[0]
+    broke = leg(110, 100, 110, 97, 108, 100.3) + [102, 103]
+    assert "Support bounce" not in patterns_on(broke, -2)[0]
+
+
+def test_reversal_patterns_break_their_neckline():
+    double = leg(130, 100, 110, 100, 108) + [109, 112]
+    assert "Double bottom" in patterns_on(double, -1, volume=loud(len(double), len(double) - 1))[0]
+    shoulders = leg(130, 105, 112, 98, 112, 105, 111) + [111.5, 114]
+    assert "Inverse head and shoulders" in patterns_on(shoulders, -1, volume=loud(len(shoulders), len(shoulders) - 1))[0]
+
+
+def test_weekly_candle_waits_for_the_end_of_the_week():
+    p = random_panel(1)
+    cut = next(i for i in range(200, 210) if DAYS[i].day_name() == "Wednesday")
+    short = Panel(**{f: getattr(p, f).iloc[: cut + 1] for f in panel.FIELDS + ["member", "benchmark", "sound"]})
+    weeks = price_action.weekly_candles(short, p.close.columns)
+    assert weeks["close"].index[-1] == DAYS[cut - 3]
+    assert weeks["high"].iloc[-1, 0] == p.high.iloc[cut - 7: cut - 2, 0].max()
 
 
 def candles(last_day, volume=300):

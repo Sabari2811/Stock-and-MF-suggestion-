@@ -53,8 +53,7 @@ def main() -> None:
     elif args.command == "suggest":
         make_suggestions(store, panel, args.capital)
     else:
-        any_swing = next(iter(SWING.values()))  # every swing category shares its exit rules
-        result = suggest.track(suggest.read_journal(OUTPUT / "journal.csv"), panel, any_swing)
+        result = suggest.track(suggest.read_journal(OUTPUT / "journal.csv"), panel, SWING, SWING["breakout"])
         print(result.to_string(index=False) if len(result) else "No swing ideas recorded yet.")
 
 
