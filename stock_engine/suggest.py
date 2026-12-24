@@ -10,7 +10,7 @@ import pandas as pd
 from stock_engine.backtest import choose, manage, open_position
 from stock_engine.panel import Panel
 from stock_engine.strategies import (
-    LongTermRules, SwingRules, long_term_scores, market_ok, swing_signals,
+    LongTermRules, SwingRules, long_term_scores, market_ok, rsi, swing_signals,
 )
 
 JOURNAL_COLUMNS = ["date", "symbol", "close", "atr"]
@@ -46,16 +46,31 @@ def _view(symbol: str, context: dict) -> dict:
     }
 
 
+def _facts(p: Panel, symbol: str) -> dict:
+    """The figures the rules look at, as of the last close."""
+    c, day = p.close[symbol], p.close.index[-1]
+    return {
+        "above_50d_avg_pct": round(100 * float(c[day] / c.iloc[-50:].mean() - 1), 1),
+        "above_200d_avg_pct": round(100 * float(c[day] / c.iloc[-200:].mean() - 1), 1),
+        "traded_crore_a_day": round(float(p.value[symbol].iloc[-60:].median()) / 1e7),
+    }
+
+
 def swing_ideas(p: Panel, rules: SwingRules, context: dict, capital: float, risk=0.01, limit=10) -> list[dict]:
     sig = swing_signals(p, rules)
     day = p.close.index[-1]
     today = sig.entry.loc[day]
+    nifty = p.benchmark.iloc[-1] / p.benchmark.iloc[-61] - 1
     ideas = []
     for s in sig.rank.loc[day][today].sort_values(ascending=False).index[:limit]:
         close, a = float(p.close.at[day, s]), float(sig.atr.at[day, s])
         stop_distance = rules.stop_atr * a
         ideas.append({
-            "symbol": s, "close": round(close, 2),
+            "rank": len(ideas) + 1, "symbol": s, "score": round(float(sig.rank.at[day, s]), 2),
+            "close": round(close, 2),
+            "beat_nifty_60d_pct": round(100 * float(close / p.close[s].iloc[-61] - 1 - nifty), 1),
+            "daily_range_pct": round(100 * a / close, 1), "rsi": round(float(rsi(p.close[[s]]).iat[-1, 0])),
+            **_facts(p, s),
             "buy_up_to": round(close + rules.max_gap_atr * a, 2),
             "stop_loss": round(close - stop_distance, 2),
             "target": round(close + rules.target_r * stop_distance, 2) if rules.target_r else None,
@@ -76,7 +91,11 @@ def long_term_ideas(p: Panel, rules: LongTermRules, context: dict, capital: floa
     for s in choose(scores, set(), rules, can_buy):
         close = float(c.at[day, s])
         ideas.append({
-            "symbol": s, "close": round(close, 2), "score": round(float(scores[s]), 2),
+            "rank": len(ideas) + 1, "symbol": s, "score": round(float(scores[s]), 2), "close": round(close, 2),
+            # The two figures the score divides: a year's return without the last month, and volatility.
+            "momentum_pct": round(100 * float(c[s].iloc[-22] / c[s].iloc[-253] - 1), 1),
+            "volatility_pct": round(100 * float(c[s].pct_change(fill_method=None).iloc[-252:].std() * np.sqrt(252)), 1),
+            **_facts(p, s),
             "return_12m_pct": round(100 * float(close / c[s].iloc[-253] - 1), 1),
             "below_52w_high_pct": round(100 * float(1 - close / c[s].iloc[-252:].max()), 1),
             "quantity": int(capital / rules.holdings / close), **_view(s, context),

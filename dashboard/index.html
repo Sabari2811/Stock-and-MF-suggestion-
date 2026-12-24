@@ -38,11 +38,14 @@ button.link{border:0;padding:0;min-height:32px;text-align:start;text-decoration:
 .act button{align-self:end}
 .more{background:var(--fill);border-radius:6px;padding:16px;margin-bottom:14px;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:20px;font-size:15px}
 .more ul{margin:6px 0 0;padding-left:18px}.more li{margin-bottom:4px}
+.rank{display:flex;gap:14px;align-items:baseline}.rank>i{font:800 26px/1 Manrope,system-ui,sans-serif;min-width:1.3em}
+#how{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px 32px;background:var(--fill);border-radius:6px;padding:16px;margin-bottom:20px;font-size:15px}
+#how ul{margin:0;padding-left:18px}#how p{margin:0}h3{font-size:16px;margin:0 0 6px}
 .warn{font-weight:700;color:var(--down);font-size:14px}
 #toast{position:fixed;left:16px;right:16px;bottom:16px;max-width:520px;margin:auto;background:var(--ink);color:var(--bg);border-radius:8px;padding:10px 16px;display:flex;gap:16px;align-items:center;justify-content:space-between}
 #toast button{border-color:currentColor;color:inherit;min-height:40px}
 @media(max-width:900px){.row,.pos .row{grid-template-columns:repeat(3,minmax(0,1fr))}.row>.name,.row>.act{grid-column:1/-1}.act{justify-content:flex-start}}
-@media(max-width:640px){.top>div,.more{grid-template-columns:minmax(0,1fr)}dl{grid-template-columns:repeat(2,minmax(0,1fr))}.row,.pos .row{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:640px){.top>div,.more,#how{grid-template-columns:minmax(0,1fr)}dl{grid-template-columns:repeat(2,minmax(0,1fr))}.row,.pos .row{grid-template-columns:repeat(2,minmax(0,1fr))}}
 </style></head><body>
 <header class="top"><div>
  <div><h1>Paper trading desk</h1><div id="total">₹0</div><div id="totalNote">Overall profit or loss. No trades yet.</div></div>
@@ -58,9 +61,11 @@ button.link{border:0;padding:0;min-height:32px;text-align:start;text-decoration:
  <div id="status"><span id="nifty">NIFTY 50</span><span id="fresh">Connecting to live prices</span></div>
  <div id="problem" role="status" hidden></div>
  <section class="pos"><h2>My paper positions</h2><p class="soft" id="noPos">Nothing bought yet. Press Buy on a stock below and its profit or loss starts from that moment.</p><div id="positions"></div></section>
- <section><h2>Stocks to buy</h2>
+ <section><h2>Stocks to buy, strongest first</h2>
   <div class="tabs" role="tablist"><button id="tabSwing" role="tab">Swing</button><button id="tabLong" role="tab">Long term</button></div>
-  <p id="about" class="soft"></p><div id="ideas"></div></section>
+  <p id="about" class="soft"></p>
+  <div id="how"><div><h3>To be listed, a stock must have</h3><ul id="filters"></ul></div><div><h3>Then the strongest come first</h3><p id="formula"></p></div></div>
+  <div id="ideas"></div></section>
  <section id="closedBox" hidden class="pos"><h2>Closed trades</h2><div id="closed"></div></section>
  <p class="soft" style="margin-top:36px">Simulated money only. No order is ever sent to a broker. Prices, bids and news come from your IND Money connector and refresh about every 30 seconds while this page is open. Profit and loss is before brokerage and taxes. Ideas come from fixed rules, not personal investment advice.</p>
 </main>
@@ -111,19 +116,23 @@ const set=(row,k,text,cls='',sub)=>{const b=row.querySelector('.'+k);if(b.textCo
 function drawIdeas(){const box=$('ideas');box.replaceChildren();
  for(const b of[['tabSwing','swing'],['tabLong','long']])$(b[0]).setAttribute('aria-selected',tab===b[1]);
  if(!ideas){$('about').textContent='Loading ideas';return}
- $('about').textContent=ideas[tab+'Note']||'';
- const list=ideas[tab];if(!list.length)box.append(el('p',{textContent:'No stock passes every rule today. Waiting is the right move.'}));
- for(const i of list){const id=tab+i.symbol,row=el('div',{className:'row'});row.dataset.key=i.key;
+ $('about').textContent=ideas[tab+'Note']||'';$('filters').replaceChildren(...HOW[tab].filters.map(x=>el('li',{textContent:x})));$('formula').textContent=HOW[tab].formula+' News, bids and analyst views are shown for your judgement and do not change the order.';
+ const list=[...ideas[tab]].sort((a,b)=>(b.score??0)-(a.score??0));if(!list.length)box.append(el('p',{textContent:'No stock passes every rule today. Waiting is the right move.'}));
+ for(const[n,i]of list.entries()){const id=tab+i.symbol,row=el('div',{className:'row'});row.dataset.key=i.key;
   const more=el('div',{className:'more',hidden:!opened.has(id)});more.dataset.key=i.key;
   const name=el('button',{className:'link',textContent:i.symbol,onclick(){opened.has(id)?opened.delete(id):opened.add(id);more.hidden=!opened.has(id);name.setAttribute('aria-expanded',!more.hidden)}});name.setAttribute('aria-expanded',!more.hidden);
   const input=el('input',{id:'qty-'+id,type:'number',min:1,step:1,value:qty[id]??suggested(i),oninput(){qty[id]=input.value}});
   const buyBtn=el('button',{className:'main',textContent:'Buy',onclick:()=>buy(i,tab,input,buyBtn)});
-  row.append(el('div',{className:'name'},name,el('small',{className:'nm'})),cell('Price now','price'),cell('Today','move'),cell('Volume','vol'),cell('Highest bid','bid'),cell('News','news'),
+  row.append(el('div',{className:'name rank'},el('i',{textContent:n+1}),el('div',{},name,el('small',{className:'nm'}),el('small',{textContent:num(i.score)?`Score ${i.score.toFixed(2)}${i.basis?': '+i.basis:''}`:''}))),cell('Price now','price'),cell('Today','move'),cell('Volume','vol'),cell('Highest bid','bid'),cell('News','news'),
    el('div',{className:'act'},el('label',{},'Quantity',input),buyBtn));
   more.append(el('div',{},el('b',{textContent:i.stop?'Plan':'Why it is here'}),el('ul',{},...(i.stop?[`Buy only up to ${inr(i.limit,2)}`,`Stop-loss ${inr(i.stop,2)}`,i.target?`Target ${inr(i.target,2)}`:`Then trail the stop ${inr(i.trail,2)} below the highest close`,`Exit after ${i.maxDays} trading days if neither is hit`]:[]).map(x=>el('li',{textContent:x})),...i.why.map(x=>el('li',{textContent:x})))),
    el('div',{},el('b',{textContent:'Latest news and analysts'}),el('ul',{className:'heads'}),el('div',{className:'warn'})));
   box.append(row,more)}
  patch()}
+const HOW={swing:{filters:['A place among the most-traded stocks, with at least ₹25 crore traded on a typical day','A price above its 50-day average, which is itself above the 200-day average','A better 60-day return than NIFTY','A dip to its 20-day average in the last 3 days, then a close above the previous day’s high','RSI below 65, so it is not overheated','NIFTY itself above its 50-day average'],
+  formula:'Score = how far the stock beat NIFTY over 60 days, divided by its normal daily price range. A higher score means more strength for each unit of risk.'},
+ long:{filters:['A place among the most-traded stocks, with at least ₹25 crore traded on a typical day','A price above its 200-day average','About a year of trading history','NIFTY itself above its 200-day average'],
+  formula:'Score = the rise over the past year, leaving out the last month, divided by how much the price swings (yearly volatility). A higher score means a stronger and steadier rise. The top 15 are listed.'}};
 const suggested=i=>Math.max(1,Math.floor(Math.min(capital/(tab==='swing'?10:15)/i.close,i.stop?capital*.01/(i.close-i.stop):1e9)));
 
 function drawPositions(){const o=open(),box=$('positions');$('noPos').hidden=!!o.length;

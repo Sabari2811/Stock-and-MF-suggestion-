@@ -248,3 +248,13 @@ def test_journal_records_once_and_tracks_with_backtest_rules(tmp_path):
     assert suggest.track(journal, past, SwingRules())["status"][0] == "waiting for the next session"
     done = suggest.track(journal, p, SwingRules(max_gap_atr=3)).iloc[0]
     assert done.status == "target" and done.return_pct > 0
+
+
+def test_long_term_ideas_are_strongest_first_and_score_is_explained():
+    p = random_panel(n=8, seed=3)
+    ideas = suggest.long_term_ideas(p, LongTermRules(), {}, 100_000)
+    scores = [i["score"] for i in ideas]
+    assert len(ideas) > 1 and scores == sorted(scores, reverse=True)
+    assert [i["rank"] for i in ideas] == list(range(1, len(ideas) + 1))
+    for i in ideas:
+        assert i["momentum_pct"] / i["volatility_pct"] == pytest.approx(i["score"], abs=0.02)
