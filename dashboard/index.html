@@ -1,0 +1,179 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<title>Paper trading desk</title>
+<meta name="claude:search" content="A paper-trading dashboard for Indian stocks. It lists swing and long-term ideas with current price, day move, volume, highest bid and news mood, and a Buy button that opens a simulated position with its own live profit and loss. Overall capital, money used and total profit or loss sit on top. White page with one yellow block. Also called a virtual portfolio or stock simulator.">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;600;700;800&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fff,#101418);--ink:light-dark(#101418,#eef1f4);--soft:light-dark(#56616d,#a3aeb9);--line:light-dark(#d9dee3,#2c343c);--slab:#ffd84a;--up:light-dark(#0a7a3f,#5fd494);--down:light-dark(#c02626,#ff8d85);--fill:light-dark(#f3f5f7,#1a2027)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 Manrope,system-ui,sans-serif;overflow-x:clip;font-variant-numeric:tabular-nums}
+main{max-width:1240px;margin:auto;padding:0 max(16px,3vw) 56px}
+.top{background:var(--slab);color:#101418}
+.top>div{max-width:1240px;margin:auto;padding:22px max(16px,3vw) 26px;display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,1.6fr);gap:24px 48px;align-items:end}
+h1{font-size:18px;margin:0 0 14px;font-weight:700}
+#total{font-size:clamp(40px,7vw,68px);font-weight:800;line-height:1.02;letter-spacing:-.03em}
+#totalNote{font-weight:600}
+dl{margin:0;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px 20px}
+dl div{border-top:2px solid #101418;padding-top:6px}dt{font-size:14px}dd{margin:0;font-size:20px;font-weight:700}
+#capital{width:100%;font:inherit;color:inherit;background:#fff8;border:1px solid #101418;border-radius:4px;padding:2px 8px;height:36px}
+#status{display:flex;flex-wrap:wrap;gap:4px 20px;justify-content:space-between;color:var(--soft);font-size:14px;padding:12px 0;border-bottom:1px solid var(--line)}
+#problem{margin:16px 0 0;padding:12px 16px;background:var(--fill);border-radius:6px}
+[hidden]{display:none!important}
+h2{font-size:26px;font-weight:800;letter-spacing:-.02em;margin:36px 0 4px}
+p{margin:0 0 12px;max-width:70ch}.soft{color:var(--soft);font-size:14px}
+.up{color:var(--up)}.down{color:var(--down)}
+.tabs{display:flex;gap:8px;margin:12px 0}
+button{font:inherit;font-weight:700;min-height:44px;padding:0 18px;border-radius:6px;border:1px solid var(--ink);background:none;color:var(--ink);cursor:pointer}
+button.main,button[aria-selected=true]{background:var(--ink);color:var(--bg)}
+button:disabled{opacity:.45;cursor:default}
+button.link{border:0;padding:0;min-height:32px;text-align:start;text-decoration:underline;text-decoration-color:var(--line);text-underline-offset:4px;font-size:17px}
+:focus-visible{outline:3px solid #2f6fed;outline-offset:2px}
+.row{display:grid;grid-template-columns:minmax(0,1.7fr) repeat(4,minmax(0,1fr)) minmax(0,1.1fr) 190px;gap:6px 16px;align-items:center;border-top:1px solid var(--line);padding:14px 0}
+.pos .row{grid-template-columns:minmax(0,1.7fr) repeat(4,minmax(0,1fr)) 190px}
+.row>div>span{display:block;font-size:13px;color:var(--soft)}.row b{font-weight:700}
+.row small{display:block;font-size:13px;color:var(--soft)}
+.act{display:flex;gap:8px;justify-content:flex-end}.act label{font-size:13px;color:var(--soft);width:84px}.act input{width:100%;height:44px;font:inherit;padding:0 8px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--ink)}
+.act button{align-self:end}
+.more{background:var(--fill);border-radius:6px;padding:16px;margin-bottom:14px;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:20px;font-size:15px}
+.more ul{margin:6px 0 0;padding-left:18px}.more li{margin-bottom:4px}
+.warn{font-weight:700;color:var(--down);font-size:14px}
+#toast{position:fixed;left:16px;right:16px;bottom:16px;max-width:520px;margin:auto;background:var(--ink);color:var(--bg);border-radius:8px;padding:10px 16px;display:flex;gap:16px;align-items:center;justify-content:space-between}
+#toast button{border-color:currentColor;color:inherit;min-height:40px}
+@media(max-width:900px){.row,.pos .row{grid-template-columns:repeat(3,minmax(0,1fr))}.row>.name,.row>.act{grid-column:1/-1}.act{justify-content:flex-start}}
+@media(max-width:640px){.top>div,.more{grid-template-columns:minmax(0,1fr)}dl{grid-template-columns:repeat(2,minmax(0,1fr))}.row,.pos .row{grid-template-columns:repeat(2,minmax(0,1fr))}}
+</style></head><body>
+<header class="top"><div>
+ <div><h1>Paper trading desk</h1><div id="total">₹0</div><div id="totalNote">Overall profit or loss. No trades yet.</div></div>
+ <dl>
+  <div><dt><label for="capital">Total capital (edit)</label></dt><dd><input id="capital" inputmode="numeric" autocomplete="off"></dd></div>
+  <div><dt>Money used</dt><dd id="used">₹0</dd></div>
+  <div><dt>Cash left</dt><dd id="cash">₹0</dd></div>
+  <div><dt>Holdings now worth</dt><dd id="worth">₹0</dd></div>
+  <div><dt>Open P&amp;L</dt><dd id="open">₹0</dd></div>
+  <div><dt>Booked P&amp;L</dt><dd id="booked">₹0</dd></div>
+ </dl></div></header>
+<main>
+ <div id="status"><span id="nifty">NIFTY 50</span><span id="fresh">Connecting to live prices</span></div>
+ <div id="problem" role="status" hidden></div>
+ <section class="pos"><h2>My paper positions</h2><p class="soft" id="noPos">Nothing bought yet. Press Buy on a stock below and its profit or loss starts from that moment.</p><div id="positions"></div></section>
+ <section><h2>Stocks to buy</h2>
+  <div class="tabs" role="tablist"><button id="tabSwing" role="tab">Swing</button><button id="tabLong" role="tab">Long term</button></div>
+  <p id="about" class="soft"></p><div id="ideas"></div></section>
+ <section id="closedBox" hidden class="pos"><h2>Closed trades</h2><div id="closed"></div></section>
+ <p class="soft" style="margin-top:36px">Simulated money only. No order is ever sent to a broker. Prices, bids and news come from your IND Money connector and refresh about every 30 seconds while this page is open. Profit and loss is before brokerage and taxes. Ideas come from fixed rules, not personal investment advice.</p>
+</main>
+<div id="toast" role="status" hidden><span></span><button>Undo</button></div>
+<script>{
+const IND='Indmoney MCP',TOOL='get_indian_stocks_details',NIFTY='INDI00012',DEFAULT_CAPITAL=500000;
+const $=i=>document.getElementById(i);
+const el=(t,p={},...k)=>{const e=Object.assign(document.createElement(t),p);e.append(...k.filter(x=>x!=null));return e};
+const num=x=>typeof x==='number'&&isFinite(x);
+const inr=(x,d=0)=>num(x)?(x<0?'−₹':'₹')+Math.abs(x).toLocaleString('en-IN',{minimumFractionDigits:d,maximumFractionDigits:d}):'–';
+const signed=(x,d=0)=>(x>0?'+':'')+inr(x,d);
+const pct=x=>num(x)?(x>0?'+':x<0?'−':'')+Math.abs(x).toFixed(2)+'%':'–';
+const tone=x=>x>0?'up':x<0?'down':'';
+const short=x=>!num(x)?'–':x>=1e7?(x/1e7).toFixed(2)+' crore':x>=1e5?(x/1e5).toFixed(2)+' lakh':x.toLocaleString('en-IN');
+const when=t=>new Date(t).toLocaleString('en-IN',{timeZone:'Asia/Kolkata',day:'numeric',month:'short',hour:'numeric',minute:'2-digit'});
+let db,mcp,ideas=null,capital=DEFAULT_CAPITAL,trades=new Map(),quotes={},news={},tab='swing',opened=new Set(),qty={},watches=[],watched='',toastTimer;
+const say=m=>{$('problem').hidden=!m;$('problem').textContent=m||''};
+const toast=(m,undo)=>{const t=$('toast');t.hidden=false;t.firstChild.textContent=m;const b=t.lastChild;b.hidden=!undo;b.onclick=()=>{t.hidden=true;undo()};clearTimeout(toastTimer);toastTimer=setTimeout(()=>t.hidden=true,9000)};
+
+// IND Money wraps its answer as JSON text, sometimes twice.
+function unwrap(x){for(let i=0;i<4;i++){if(typeof x==='string'){try{x=JSON.parse(x)}catch{return null}}else if(x&&typeof x==='object'&&'result'in x)x=x.result;else break}return x&&typeof x==='object'?x:null}
+function readQuotes(payload,at){const d=unwrap(payload);if(!d)return false;
+ for(const[k,v]of Object.entries(d)){const s=v?.entity_stats;if(!s||!num(s.live_price))continue;
+  const book=['NSE','BSE'].map(x=>[x,v.market_depth?.[x]?.bids?.[0]]).find(x=>num(x[1]?.price));
+  quotes[k]={price:s.live_price,change:s.day_change,pct:s.day_change_percentage,volume:s.volume,upper:s.upper_circuit,lower:s.lower_circuit,time:s.price_updated_at_ist,name:v.entity_basic?.display_name,bid:book&&{at:book[0],...book[1]},at}}
+ return true}
+function readNews(payload){const d=unwrap(payload);if(!d)return;
+ for(const[k,v]of Object.entries(d)){const list=(v?.news||[]).slice(0,5),c={positive:0,negative:0,neutral:0};
+  for(const n of list)if(n.sentiment in c)c[n.sentiment]++;
+  news[k]={list,mood:!list.length?'No recent news':c.negative>=3?'Negative':c.positive>=3?'Positive':'Mixed',counts:c,target:v.analyst_forecast?.target_price,view:v.analyst_forecast?.consensus}}}
+const failure=e=>({server_not_connected:'IND Money is not connected for this page. Connect it in claude.ai settings under Connectors, then reload.',needs_reauth:'Your IND Money sign-in has expired. Reconnect it in claude.ai settings under Connectors, then reload.',not_granted:'This page needs your permission to read IND Money prices. Reload and allow it.'}[e?.code]||'Live prices are not answering right now. Showing the last prices received.');
+
+const open=()=>[...trades.values()].filter(t=>!t.sellAt).sort((a,b)=>b.buyAt-a.buyAt);
+const closed=()=>[...trades.values()].filter(t=>t.sellAt).sort((a,b)=>b.sellAt-a.sellAt);
+function money(){const o=open(),used=o.reduce((s,t)=>s+t.qty*t.buyPrice,0),worth=o.reduce((s,t)=>s+t.qty*(quotes[t.key]?.price??t.buyPrice),0),booked=closed().reduce((s,t)=>s+t.qty*(t.sellPrice-t.buyPrice),0);
+ return{used,worth,booked,open:worth-used,cash:capital+booked-used,total:worth-used+booked}}
+
+function watch(){const keys=[...new Set([NIFTY,...(ideas?[...ideas.swing,...ideas.long]:[]).map(i=>i.key),...open().map(t=>t.key)])].sort(),sig=keys.join();
+ if(!mcp||sig===watched)return;watched=sig;watches.forEach(f=>f());watches=[];
+ for(let i=0;i<keys.length;i+=10){const part=keys.slice(i,i+10);
+  watches.push(mcp.watchTool(IND,TOOL,{ind_keys:part,segments:['depth']},ev=>{
+   if(ev.type==='data'){if(readQuotes(ev.result.payload,ev.result.cache?.storedAt??Date.now()))say('')}else if(ev.type==='error')say(failure(ev.error));patch()},{refetchInterval:30000,cache:{staleTime:15000}}));
+  const stocks=part.filter(k=>k!==NIFTY);if(stocks.length)watches.push(mcp.watchTool(IND,TOOL,{ind_keys:stocks,segments:['news','analyst']},ev=>{if(ev.type==='data'){readNews(ev.result.payload);patch()}},{refetchInterval:900000,cache:{staleTime:600000}}))}}
+
+const cell=(label,k,sub)=>el('div',{},el('span',{textContent:label}),el('b',{className:k}),el('small',{className:k+'2',textContent:sub||''}));
+const set=(row,k,text,cls='',sub)=>{const b=row.querySelector('.'+k);if(b.textContent!==text)b.textContent=text;b.className=k+' '+cls;if(sub!=null){const s=row.querySelector('.'+k+'2');if(s.textContent!==sub)s.textContent=sub}};
+
+function drawIdeas(){const box=$('ideas');box.replaceChildren();
+ for(const b of[['tabSwing','swing'],['tabLong','long']])$(b[0]).setAttribute('aria-selected',tab===b[1]);
+ if(!ideas){$('about').textContent='Loading ideas';return}
+ $('about').textContent=ideas[tab+'Note']||'';
+ const list=ideas[tab];if(!list.length)box.append(el('p',{textContent:'No stock passes every rule today. Waiting is the right move.'}));
+ for(const i of list){const id=tab+i.symbol,row=el('div',{className:'row'});row.dataset.key=i.key;
+  const more=el('div',{className:'more',hidden:!opened.has(id)});more.dataset.key=i.key;
+  const name=el('button',{className:'link',textContent:i.symbol,onclick(){opened.has(id)?opened.delete(id):opened.add(id);more.hidden=!opened.has(id);name.setAttribute('aria-expanded',!more.hidden)}});name.setAttribute('aria-expanded',!more.hidden);
+  const input=el('input',{id:'qty-'+id,type:'number',min:1,step:1,value:qty[id]??suggested(i),oninput(){qty[id]=input.value}});
+  const buyBtn=el('button',{className:'main',textContent:'Buy',onclick:()=>buy(i,tab,input,buyBtn)});
+  row.append(el('div',{className:'name'},name,el('small',{className:'nm'})),cell('Price now','price'),cell('Today','move'),cell('Volume','vol'),cell('Highest bid','bid'),cell('News','news'),
+   el('div',{className:'act'},el('label',{},'Quantity',input),buyBtn));
+  more.append(el('div',{},el('b',{textContent:i.stop?'Plan':'Why it is here'}),el('ul',{},...(i.stop?[`Buy only up to ${inr(i.limit,2)}`,`Stop-loss ${inr(i.stop,2)}`,i.target?`Target ${inr(i.target,2)}`:`Then trail the stop ${inr(i.trail,2)} below the highest close`,`Exit after ${i.maxDays} trading days if neither is hit`]:[]).map(x=>el('li',{textContent:x})),...i.why.map(x=>el('li',{textContent:x})))),
+   el('div',{},el('b',{textContent:'Latest news and analysts'}),el('ul',{className:'heads'}),el('div',{className:'warn'})));
+  box.append(row,more)}
+ patch()}
+const suggested=i=>Math.max(1,Math.floor(Math.min(capital/(tab==='swing'?10:15)/i.close,i.stop?capital*.01/(i.close-i.stop):1e9)));
+
+function drawPositions(){const o=open(),box=$('positions');$('noPos').hidden=!!o.length;
+ box.replaceChildren(...o.map(t=>{const r=el('div',{className:'row'});r.dataset.id=t.id;r.append(el('div',{className:'name'},el('b',{textContent:t.symbol}),el('small',{textContent:`${t.qty} shares, bought ${when(t.buyAt)}`}),el('small',{className:'warn hit'})),
+  cell('Bought at','at',inr(t.qty*t.buyPrice)+' used'),cell('Price now','price'),cell('Profit or loss','pl'),cell('Today','move'),el('div',{className:'act'},el('button',{textContent:'Sell',onclick:e=>sell(t,e.target)})));return r}));
+ const c=closed();$('closedBox').hidden=!c.length;$('closed').replaceChildren(...c.map(t=>{const g=t.qty*(t.sellPrice-t.buyPrice),r=el('div',{className:'row'});r.append(el('div',{className:'name'},el('b',{textContent:t.symbol}),el('small',{textContent:`${t.qty} shares`})),cell('Bought at','a',when(t.buyAt)),cell('Sold at','b',when(t.sellAt)),cell('Profit or loss','c'));set(r,'a',inr(t.buyPrice,2));set(r,'b',inr(t.sellPrice,2));set(r,'c',signed(g),tone(g),pct(100*(t.sellPrice/t.buyPrice-1)));return r}));
+ patch()}
+
+function patch(){for(const r of document.querySelectorAll('#ideas .row')){const q=quotes[r.dataset.key],n=news[r.dataset.key];
+  r.querySelector('.nm').textContent=q?.name||'';
+  set(r,'price',inr(q?.price,2));set(r,'move',pct(q?.pct),tone(q?.pct),q?signed(q.change,2):'');set(r,'vol',short(q?.volume),'','shares today');
+  set(r,'bid',q?.bid?inr(q.bid.price,2):q?'No bids':'–','',q?.bid?`${q.bid.qty.toLocaleString('en-IN')} shares, ${q.bid.at}`:'');
+  set(r,'news',n?n.mood:'–',n?.mood==='Negative'?'down':n?.mood==='Positive'?'up':'',n?.list.length?`${n.counts.positive} good, ${n.counts.negative} bad`:'')}
+ for(const m of document.querySelectorAll('#ideas .more')){const n=news[m.dataset.key],i=[...ideas.swing,...ideas.long].find(x=>x.key===m.dataset.key),q=quotes[m.dataset.key];
+  const lines=n?[...n.list.map(x=>`${x.title} (${x.sentiment})`),n.view&&num(n.view.buy_per)?`${n.view.num_analysts} analysts: ${Math.round(n.view.buy_per)}% say buy, average target ${inr(n.target?.mean)}`:'No analyst coverage']:['Loading'];
+  const ul=m.querySelector('.heads'),sig=lines.join('|');if(ul.dataset.sig!==sig){ul.dataset.sig=sig;ul.replaceChildren(...lines.map(x=>el('li',{textContent:x})))}
+  m.querySelector('.warn').textContent=i.limit&&q?.price>i.limit?'Price is above the buy limit. The rules say skip it.':i.stop&&q?.price<=i.stop?'Price is already below the stop-loss. The rules say skip it.':''}
+ for(const r of document.querySelectorAll('#positions .row')){const t=trades.get(r.dataset.id);if(!t)continue;const q=quotes[t.key],g=q?t.qty*(q.price-t.buyPrice):null;
+  set(r,'at',inr(t.buyPrice,2));set(r,'price',inr(q?.price,2));set(r,'pl',g==null?'–':signed(g),tone(g),g==null?'':pct(100*(q.price/t.buyPrice-1)));set(r,'move',pct(q?.pct),tone(q?.pct),q?signed(q.change,2):'');
+  r.querySelector('.hit').textContent=t.stop&&q?.price<=t.stop?`Stop-loss ${inr(t.stop,2)} reached`:t.target&&q?.price>=t.target?`Target ${inr(t.target,2)} reached`:''}
+ const m=money();$('total').textContent=signed(m.total);$('totalNote').textContent=trades.size?`Overall profit or loss, ${pct(100*m.total/capital)} of capital`:'Overall profit or loss. No trades yet.';
+ for(const k of['used','cash','worth'])$(k).textContent=inr(m[k]);for(const k of['open','booked'])$(k).textContent=signed(m[k]);
+ const n=quotes[NIFTY];if(n){$('nifty').textContent=`NIFTY 50 ${n.price.toLocaleString('en-IN')} (${pct(n.pct)})`;$('fresh').textContent=`Last trade ${when(n.time)}, checked ${when(n.at)}`}}
+
+// Fill at a price fetched at the moment of the click, never at a stale one.
+async function priceNow(key){const r=await mcp.callTool(IND,TOOL,{ind_keys:[key],segments:['depth']},{cache:{refresh:true,staleTime:0}});
+ const before=quotes[key];delete quotes[key];if(!readQuotes(r.payload,Date.now())||!quotes[key]){quotes[key]=before;throw Error('no price')}return quotes[key].price}
+async function act(btn,job){btn.disabled=true;try{if(!db||!mcp)throw{code:'offline'};await job()}catch(e){toast(e?.code==='offline'?'Still connecting. Try again in a moment.':e?.say||'That did not go through, so nothing changed. Please try again.')}finally{btn.disabled=false}}
+const save=t=>db.doc('trades/'+t.id).set(t);
+const buy=(i,kind,input,btn)=>act(btn,async()=>{const n=Math.floor(+input.value);if(!(n>0))throw{say:'Enter a quantity of 1 or more.'};
+ const p=await priceNow(i.key);if(n*p>money().cash)throw{say:`${n} shares cost ${inr(n*p)}, but only ${inr(money().cash)} is left.`};
+ const id=Date.now().toString(36)+Math.random().toString(36).slice(2,6),gap=p-i.close;
+ const t={id,key:i.key,symbol:i.symbol,kind,qty:n,buyPrice:p,buyAt:Date.now(),stop:i.stop?+(i.stop+gap).toFixed(2):null,target:i.target?+(i.target+gap).toFixed(2):null};
+ await save(t);trades.set(id,t);drawPositions();watch();toast(`Bought ${n} ${i.symbol} at ${inr(p,2)}`,async()=>{try{await db.doc('trades/'+id).delete();trades.delete(id);drawPositions()}catch{toast('Could not undo. Please try again.')}})});
+const sell=(t,btn)=>act(btn,async()=>{const p=await priceNow(t.key),s={...t,sellPrice:p,sellAt:Date.now()};await save(s);trades.set(t.id,s);drawPositions();
+ toast(`Sold ${t.qty} ${t.symbol} at ${inr(p,2)}, ${signed(t.qty*(p-t.buyPrice))}`,async()=>{try{await save(t);trades.set(t.id,t);drawPositions()}catch{toast('Could not undo. Please try again.')}})});
+
+const showCapital=()=>{if(document.activeElement!==$('capital'))$('capital').value=capital.toLocaleString('en-IN')};
+$('capital').onchange=async e=>{const v=+e.target.value.replace(/[^\d.]/g,'');if(!(v>0)||!db){showCapital();e.target.value=capital.toLocaleString('en-IN');return}
+ try{await db.doc('settings/main').set({capital:v});capital=v;e.target.value=v.toLocaleString('en-IN');qty={};drawIdeas()}catch{toast('Could not save the capital. Please try again.')}};
+$('tabSwing').onclick=()=>{tab='swing';drawIdeas()};$('tabLong').onclick=()=>{tab='long';drawIdeas()};
+
+async function start(state){({tab='swing',qty={}}=state||{});showCapital();drawIdeas();patch();
+ [db,mcp]=await Promise.all([claude.use('db'),claude.use('mcp')]);
+ if(!db){say('Your saved trades cannot load in this view. Open the page on claude.ai while signed in.');return}
+ if(!mcp)say('Live prices cannot load in this view. Open the page on claude.ai while signed in.');
+ const lost=()=>say('Could not read your saved data. Reload the page to try again.');
+ db.doc('settings/main').onSnapshot(s=>{if(s.exists&&num(s.data().capital))capital=s.data().capital;showCapital();if(ideas)drawIdeas();patch()},lost);
+ db.doc('ideas/latest').onSnapshot(s=>{ideas=s.exists?s.data():{swing:[],long:[]};drawIdeas();watch()},lost);
+ db.collection('trades').onSnapshot(s=>{trades=new Map(s.docs.map(d=>[d.id,d.data()]));drawPositions();watch()},lost)}
+window.claude?.hot?.snapshot(()=>({tab,qty}));
+if(!window.claude?.use)say('Open this page on claude.ai to see live prices.');else if(claude.hot?.ready)claude.hot.ready(start);else start(claude.hot?.data);
+}</script></body></html>
