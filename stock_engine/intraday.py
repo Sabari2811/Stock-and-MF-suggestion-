@@ -52,7 +52,7 @@ def scan(symbols: list[str], day: pd.Timestamp, log=print) -> dict[str, dict] | 
     codes = dict(zip(table["TRADING_SYMBOL"], "NSE_" + table["SECURITY_ID"].astype(str)))
     end = pd.Timestamp(day.date(), tz="Asia/Kolkata") + pd.Timedelta(days=1)
     pace = NseClient(max_per_second=4)._pace  # faster than this draws HTTP 429
-    failed = []
+    failed, behind = [], []
 
     def fetch(symbol):
         params = {"scrip-codes": codes[symbol], "end_time": int(end.timestamp() * 1000),
@@ -67,8 +67,10 @@ def scan(symbols: list[str], day: pd.Timestamp, log=print) -> dict[str, dict] | 
                 f = pd.DataFrame(rows).rename(columns={"h": "high", "c": "close", "v": "volume"})
                 f.index = pd.to_datetime(f["ts"], unit="s", utc=True).dt.tz_convert("Asia/Kolkata")
                 f = f[~f.index.duplicated()].sort_index()  # some candles are sent twice
-                stale = f.index[-1].date() != day.date()
-                return symbol, None if stale else breakout(f)
+                if f.index[-1].date() != day.date():
+                    behind.append(symbol)
+                    return symbol, None
+                return symbol, breakout(f)
             if r.status_code in (401, 403):
                 raise RuntimeError("INDstocks rejected the token")
             time.sleep(2 ** attempt)
@@ -79,4 +81,6 @@ def scan(symbols: list[str], day: pd.Timestamp, log=print) -> dict[str, dict] | 
         found = {s: hit for s, hit in pool.map(fetch, [s for s in symbols if s in codes]) if hit}
     if failed:
         log(f"No 15-minute candles for {len(failed)} stocks: {', '.join(failed[:10])}")
+    if behind:  # INDstocks drops some of the day's candles for a while after midnight
+        log(f"Check: {len(behind)} stocks have no 15-minute candles for {day.date()}, so this list is incomplete")
     return found

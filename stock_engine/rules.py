@@ -2,7 +2,7 @@
 
 Pullback and momentum were chosen on 2023-24 data. The dry-up, breakout and support rules were
 written down once and not tuned. All have now been checked on 2025-26, so any further tuning
-needs fresh data to test on.
+needs fresh data to test on. Price action was added in December 2026.
 """
 from stock_engine.strategies import LongTermRules, SwingRules
 
@@ -12,5 +12,9 @@ def _swing(setup: str) -> SwingRules:
 
 
 SWING = {name: _swing(name) for name in ("dry-up", "breakout", "support", "pullback")}
+# Its stop sits under the pattern's own level. Of four exits tried on 2023-24, a target of three
+# times the risk without a trailing stop did best. Listing stocks with both a daily and a weekly
+# pattern first did worse than listing by strength alone.
+SWING["price-action"] = SwingRules(setup="price-action", target_r=3.0, trail_atr=None, max_days=60)
 MOMENTUM = LongTermRules(lookbacks=(252,), holdings=15, keep_within=30, market_filter=True)
 UNDERVALUED = LongTermRules(holdings=15, keep_within=30)

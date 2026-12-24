@@ -8,11 +8,12 @@ import pandas as pd
 
 from stock_engine.backtest import choose, manage, open_position
 from stock_engine.panel import Panel
+from stock_engine.price_action import names
 from stock_engine.strategies import (
-    LongTermRules, SwingRules, atr, long_term_scores, market_ok, swing_signals, value_scores,
+    LongTermRules, SwingRules, SwingSignals, atr, long_term_scores, market_ok, swing_signals, value_scores,
 )
 
-JOURNAL_COLUMNS = ["date", "category", "symbol", "close", "atr"]
+JOURNAL_COLUMNS = ["date", "category", "symbol", "close", "atr", "risk"]
 
 
 def _facts(p: Panel, symbol: str) -> dict:
@@ -25,13 +26,29 @@ def _facts(p: Panel, symbol: str) -> dict:
     }
 
 
-def _plan(close: float, a: float, rules: SwingRules, capital: float, risk=0.01, slots=10) -> dict:
-    stop_distance = rules.stop_atr * a
+def _plan(close: float, a: float, stop_distance: float, rules: SwingRules, capital: float, risk=0.01, slots=10) -> dict:
+    exits = {}
+    if rules.trail_atr:
+        exits["trail_by"] = round(rules.trail_atr * a, 2)
+    if rules.target_r:
+        exits["target"] = round(close + rules.target_r * stop_distance, 2)
     return {
         "buy_up_to": round(close + rules.max_gap_atr * a, 2), "stop_loss": round(close - stop_distance, 2),
-        "trail_by": round(rules.trail_atr * a, 2), "max_days": rules.max_days,
+        **exits, "max_days": rules.max_days,
         "quantity": int(min(capital * risk / stop_distance, capital / slots / close)),
     }
+
+
+def _patterns(sig: SwingSignals, day, symbol: str) -> dict:
+    """The price-action patterns found, daily ones first."""
+    found = []
+    for timeframe, t in sig.patterns.items():
+        row = {f: table.at[day, symbol] for f, table in t.items()}
+        # `level` belongs to the first name; the others were completed by the same candle.
+        if matched := names(row["bits"]):
+            found.append({"timeframe": timeframe, "names": matched, "level": round(float(row["level"]), 2),
+                          "volume_ratio": round(float(row["volume_ratio"]), 1)})
+    return {"patterns": found} if found else {}
 
 
 def swing_ideas(p: Panel, rules: SwingRules, capital: float, only: dict | None = None) -> list[dict]:
@@ -48,7 +65,8 @@ def swing_ideas(p: Panel, rules: SwingRules, capital: float, only: dict | None =
         ideas.append({
             "symbol": s, "score": round(float(rank[s]), 2), "close": round(close, 2),
             "beat_nifty_60d_pct": round(100 * float(close / p.close[s].iloc[-61] - 1 - nifty), 1),
-            "daily_range_pct": round(100 * a / close, 1), **_facts(p, s), **_plan(close, a, rules, capital),
+            "daily_range_pct": round(100 * a / close, 1), **_facts(p, s), **_plan(close, a, float(sig.risk.at[day, s]), rules, capital),
+            **_patterns(sig, day, s),
             **(only[s] if only else {}),
         })
     return ideas
@@ -102,7 +120,8 @@ def record(path: str | Path, p: Panel, category: str, ideas: list[dict]) -> None
     path, day = Path(path), p.close.index[-1]
     atrs = atr(p).loc[day]
     new = pd.DataFrame(
-        [{"date": day, "category": category, "symbol": i["symbol"], "close": p.close.at[day, i["symbol"]], "atr": atrs[i["symbol"]]} for i in ideas],
+        [{"date": day, "category": category, "symbol": i["symbol"], "close": p.close.at[day, i["symbol"]], "atr": atrs[i["symbol"]],
+          "risk": i["close"] - i["stop_loss"]} for i in ideas],
         columns=JOURNAL_COLUMNS,
     )
     old = read_journal(path)
@@ -117,13 +136,14 @@ def read_journal(path: str | Path) -> pd.DataFrame:
     return pd.read_csv(path, parse_dates=["date"])
 
 
-def track(journal: pd.DataFrame, p: Panel, rules: SwingRules) -> pd.DataFrame:
+def track(journal: pd.DataFrame, p: Panel, rules_for: dict[str, SwingRules], default: SwingRules) -> pd.DataFrame:
     """Replay each recorded idea with the same entry and exit rules as the backtest."""
     dates, atrs = p.close.index, atr(p)
     rows = []
     for idea in journal.itertuples():
         row = {"date": idea.date, "category": idea.category, "symbol": idea.symbol, "status": "waiting for the next session", "return_pct": np.nan}
         rows.append(row)
+        rules = rules_for.get(idea.category, default)
         s = p.renamed.get(idea.symbol, idea.symbol)
         after = np.flatnonzero(dates > idea.date)
         if s not in p.close.columns or not len(after):
@@ -134,7 +154,10 @@ def track(journal: pd.DataFrame, p: Panel, rules: SwingRules) -> pd.DataFrame:
         if not entry <= (idea.close + rules.max_gap_atr * idea.atr) * scale:
             row["status"] = "skipped: opened too high or did not trade"
             continue
-        pos = open_position(after[0], entry, 1, idea.atr * scale, rules)
+        risk = getattr(idea, "risk", np.nan)
+        if pd.isna(risk):  # recorded before the journal kept it
+            risk = rules.stop_atr * idea.atr
+        pos = open_position(after[0], entry, 1, risk * scale, rules)
         row["status"] = "open"
         price = last.iloc[-1]
         for t in after:

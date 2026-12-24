@@ -58,8 +58,7 @@ def _trade(symbol, pos, day_no, dates, price, reason) -> dict:
     }
 
 
-def open_position(day: int, price: float, qty: float, atr: float, rules: SwingRules) -> dict:
-    risk = rules.stop_atr * atr
+def open_position(day: int, price: float, qty: float, risk: float, rules: SwingRules) -> dict:
     return {
         "day": day, "entry": price, "qty": qty, "cost": qty * price * (1 + COST),
         "stop": price - risk, "top": price, "missing": 0, "time_up": False,
@@ -97,7 +96,7 @@ def swing(p: Panel, rules: SwingRules, start=None, end=None, capital=1_000_000,
     days = np.flatnonzero((dates >= pd.Timestamp(start or dates[0])) & (dates <= pd.Timestamp(end or dates[-1])))
     O, H, L, C = (x.to_numpy() for x in (p.open, p.high, p.low, p.close))
     last_close = p.close.ffill().to_numpy()
-    entry, rank, A = sig.entry.to_numpy(), sig.rank.to_numpy(), sig.atr.to_numpy()
+    entry, rank, A, R = (x.to_numpy() for x in (sig.entry, sig.rank, sig.atr, sig.risk))
     cash, book, trades, equity = float(capital), {}, [], []
 
     for t in days:
@@ -112,12 +111,12 @@ def swing(p: Panel, rules: SwingRules, start=None, end=None, capital=1_000_000,
                 price, a = O[t, j], A[t - 1, j]
                 if np.isnan(price) or price > C[t - 1, j] + rules.max_gap_atr * a:
                     continue
-                risk_per_share = rules.stop_atr * a
+                risk_per_share = R[t - 1, j]
                 budget = min(worth / max_positions, cash) / (1 + COST)
                 qty = int(min(worth * risk / risk_per_share, budget / price))
                 if qty < 1:
                     continue
-                pos = open_position(t, price, qty, a, rules)
+                pos = open_position(t, price, qty, risk_per_share, rules)
                 cash -= pos["cost"]
                 book[j] = pos
 
