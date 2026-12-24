@@ -24,8 +24,12 @@ pytest -q
   analyst views.
 - **Yahoo Finance** company accounts (`fundamentals.py`), refreshed weekly: about four yearly
   reports plus recent quarters. This is an unofficial address that may change or stop.
+- **NSE bulk and block deals**, from the two files NSE posts each evening at about 6:45 PM IST.
+  Each holds one day, so a missed day is lost.
 - **INDstocks API** for 15-minute candles. Set `INDSTOCKS_TOKEN`; without it the 15-minute
   category is skipped.
+- **Free web reports** for the news on each pick. Claude finds them after each run and writes a
+  news file; the engine itself does not collect news, and news never changes the ranking.
 - Downloads stay in `data/`, which git ignores. NSE describes this data as being for information
   and education; its website terms bar redistribution. Do not commit it.
 
@@ -52,11 +56,12 @@ company whose latest accounts show a loss.
 | 15-minute breakout | a 15-minute close above the last 5 sessions' high on 2x volume, still above at the close |
 | Support bounce | touched a year-old floor or a rising 200-day average, then closed above the previous high |
 | Pullback | uptrend, beating NIFTY, dipped to the 20-day average and turned up, RSI below 65 |
+| Large deals | one client's net purchases reach Rs 10 crore in the last 5 sessions |
 | Momentum | top 15 by 12-month return (skipping the last month) divided by volatility |
 | Undervalued | profit not falling, good return on equity, modest debt, cash generated, P/E below the median of its kind |
 
-The first five are swing trades: buy the next open, stop 2 ATR below entry, trailed 3 ATR below the
-highest close, out after 60 sessions. All but the 15-minute one need NIFTY above its 50-day average.
+All but the last two are swing trades: buy the next open, stop 2 ATR below entry, trailed 3 ATR below the
+highest close, out after 60 sessions. All but the 15-minute and large-deal ones need NIFTY above its 50-day average.
 The last two are reviewed monthly and sold on leaving the top 30.
 
 `analyst.py` then checks each pick: yearly and quarterly profit, return on equity, debt, cash flow,
@@ -74,13 +79,17 @@ stocks by the share of checks passed. That ordering is a judgement, not a tested
 | Pullback | 15.8% | 0.0% | -16.4% |
 | Momentum | 40.2% | 8.3% | -22.0% |
 | Undervalued | -6.1% (4 trades) | 2.6% | -16.7% |
-| 15-minute breakout | not tested | not tested | |
+| 15-minute breakout, large deals | not tested | not tested | |
 
 Only momentum beat NIFTY in 2025-26, with larger falls. Every swing category lost to it. The rules
 were not tuned on 2025-26, but that period has now been looked at, so tuning needs fresh data.
 Tests cover the narrower stock list, not the smaller companies that now also appear.
 
 ## Dashboard
+
+The page reads the picks from the database document `ideas/latest` and checked news from
+`news/latest`: `{date, items: {SYMBOL: [{date, title, impact, url}]}}`, newest first, where
+`impact` is positive, negative or neutral. Leave `url` out if no second source was found.
 
 `dashboard/index.html` is the source of the paper-trading page on claude.ai. It needs the
 `Indmoney MCP` connector and stores ideas and paper trades in the page's private database.

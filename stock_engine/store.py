@@ -27,6 +27,8 @@ CREATE TABLE IF NOT EXISTS leaders(
   date TEXT, symbol TEXT, value REAL, PRIMARY KEY(date, symbol));
 CREATE TABLE IF NOT EXISTS accounts(
   symbol TEXT, field TEXT, date TEXT, value REAL, PRIMARY KEY(symbol, field, date));
+CREATE TABLE IF NOT EXISTS deals(
+  kind TEXT, date TEXT, symbol TEXT, name TEXT, client TEXT, side TEXT, quantity REAL, price REAL);
 -- Everything between `first` and `last` has been downloaded for that key.
 CREATE TABLE IF NOT EXISTS coverage(key TEXT PRIMARY KEY, first TEXT, last TEXT);
 """
@@ -83,6 +85,13 @@ class Store:
             self.db.executemany("INSERT OR REPLACE INTO accounts VALUES(?,?,?,?)", rows)
             self._cover(f"accounts:{symbol}", day, day)
 
+    def save_deals(self, kind: str, rows: list[tuple]) -> None:
+        """Replaces each day in full: one client can have several identical-looking deals."""
+        with self.db:
+            for day in {r[0] for r in rows}:
+                self.db.execute("DELETE FROM deals WHERE kind=? AND date=?", (kind, day))
+            self.db.executemany("INSERT INTO deals VALUES(?,?,?,?,?,?,?,?)", [(kind, *r) for r in rows])
+
     # Reads ----------------------------------------------------------------
     def bars(self) -> pd.DataFrame:
         """Share prices only. For some days NSE's history returns a company's bond (NTPC in
@@ -97,6 +106,9 @@ class Store:
 
     def accounts(self) -> pd.DataFrame:
         return pd.read_sql("SELECT * FROM accounts ORDER BY symbol, field, date", self.db, parse_dates=["date"])
+
+    def deals(self) -> pd.DataFrame:
+        return pd.read_sql("SELECT * FROM deals", self.db, parse_dates=["date"])
 
     def leaders(self) -> pd.DataFrame:
         return pd.read_sql("SELECT * FROM leaders ORDER BY date", self.db, parse_dates=["date"])
