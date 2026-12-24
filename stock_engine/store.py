@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import sqlite3
+import string
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, timedelta
 from pathlib import Path
@@ -9,7 +10,7 @@ from pathlib import Path
 import pandas as pd
 
 from stock_engine import universe
-from stock_engine.nse_mcp import BHAVCOPY, NseClient, NseError
+from stock_engine.nse_mcp import BHAVCOPY, MARKET, NseClient, NseError
 
 BENCHMARK = "NIFTYBEES"  # NIFTY 50 ETF: the MCP's own index history only starts in Oct 2024
 WARMUP_DAYS = 410  # calendar days of history a stock needs before it can be scored
@@ -24,6 +25,8 @@ CREATE TABLE IF NOT EXISTS actions(
   PRIMARY KEY(symbol, ex_date, purpose));
 CREATE TABLE IF NOT EXISTS leaders(
   date TEXT, symbol TEXT, value REAL, PRIMARY KEY(date, symbol));
+CREATE TABLE IF NOT EXISTS accounts(
+  symbol TEXT, field TEXT, date TEXT, value REAL, PRIMARY KEY(symbol, field, date));
 -- Everything between `first` and `last` has been downloaded for that key.
 CREATE TABLE IF NOT EXISTS coverage(key TEXT PRIMARY KEY, first TEXT, last TEXT);
 """
@@ -75,6 +78,11 @@ class Store:
                 [(day, r["symbol"], r["traded_value"]) for r in rows if r["series"] in ("EQ", "BE")],
             )
 
+    def save_accounts(self, symbol: str, rows: list[tuple], day: str) -> None:
+        with self.db:
+            self.db.executemany("INSERT OR REPLACE INTO accounts VALUES(?,?,?,?)", rows)
+            self._cover(f"accounts:{symbol}", day, day)
+
     # Reads ----------------------------------------------------------------
     def bars(self) -> pd.DataFrame:
         """Share prices only. For some days NSE's history returns a company's bond (NTPC in
@@ -86,6 +94,9 @@ class Store:
 
     def actions(self) -> pd.DataFrame:
         return pd.read_sql("SELECT * FROM actions ORDER BY symbol, ex_date", self.db, parse_dates=["ex_date"])
+
+    def accounts(self) -> pd.DataFrame:
+        return pd.read_sql("SELECT * FROM accounts ORDER BY symbol, field, date", self.db, parse_dates=["date"])
 
     def leaders(self) -> pd.DataFrame:
         return pd.read_sql("SELECT * FROM leaders ORDER BY date", self.db, parse_dates=["date"])
@@ -126,8 +137,19 @@ def _history(client: NseClient, symbol: str, since: date, until: date) -> list[d
     return rows
 
 
-def update(store: Store, client: NseClient, start: date, end: date, log=print) -> None:
-    """Download whatever is missing between start and end."""
+def active_today(client: NseClient) -> list[str]:
+    """Every NSE share that traded at least Rs 12.5 crore in the latest session: half the
+    liquidity floor, which is then applied to the 60-day median."""
+    symbols = []
+    for prefix in string.ascii_uppercase + string.digits:  # one call returns at most 500
+        reply = client.call(MARKET, "cm_get_equity_stocks", limit=500, symbolFilter=prefix)
+        rows = next(v for v in reply.values() if isinstance(v, list))
+        symbols += [r["symbol"] for r in rows if r["series"] == "EQ" and (r["value"] or 0) >= 12.5]
+    return symbols
+
+
+def update(store: Store, client: NseClient, start: date, end: date, log=print) -> list[str]:
+    """Download whatever is missing between start and end. Returns the stocks covered."""
     # 1. Weekly lists of the 50 most-traded stocks. These define, without hindsight,
     #    which stocks the engine was allowed to consider at each point in the past.
     weeks = {date.fromisoformat(d).isocalendar()[:2]
@@ -137,6 +159,10 @@ def update(store: Store, client: NseClient, start: date, end: date, log=print) -
         reply = client.call(BHAVCOPY, "get_top_by_volume", date=day.isoformat(), n=50, sortBy="value")
         store.save_leaders(reply["date"], reply["stocks"])
     windows = needed_windows(store.leaders(), start, end)
+    recent = end - timedelta(days=WARMUP_DAYS)
+    for symbol in active_today(client):
+        first, last = windows.get(symbol, (recent, end))
+        windows[symbol] = (min(first, recent), end)
 
     # 2. Prices, at most 3 months per request.
     jobs = []
@@ -173,4 +199,5 @@ def update(store: Store, client: NseClient, start: date, end: date, log=print) -
     with ThreadPoolExecutor(6) as pool:
         for symbol, rows in pool.map(fetch_actions, stale):
             store.save_actions(symbol, rows, start.isoformat(), end.isoformat())
-    log("Data is up to date")
+    log("Prices are up to date")
+    return list(windows)

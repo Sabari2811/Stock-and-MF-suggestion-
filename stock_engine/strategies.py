@@ -39,7 +39,7 @@ def market_ok(p: Panel, days: int) -> pd.Series:
 # Swing ----------------------------------------------------------------------
 @dataclass(frozen=True)
 class SwingRules:
-    setup: str = "breakout"  # or "pullback"
+    setup: str = "breakout"  # or "pullback", "dry-up", "support"
     stop_atr: float = 2.0
     target_r: float | None = 2.0  # profit target as a multiple of the risk; None = trail only
     trail_atr: float | None = None  # stop follows the highest close by this many ATRs
@@ -63,23 +63,48 @@ def swing_signals(p: Panel, rules: SwingRules) -> SwingSignals:
     checks = {
         "liquid": liquid(p),
         "NIFTY above its 50-day average": pd.DataFrame({s: ok for s in c.columns}, index=c.index),
+    }
+    uptrend = {
         "uptrend (price > 50-day > 200-day average)": (c > ma50) & (ma50 > ma200),
         "beating NIFTY over 60 days": strength > 0,
     }
+    turned_up = c > p.high.shift(1)
     if rules.setup == "breakout":
-        checks |= {
+        checks |= uptrend | {
             "highest close in 50 days": c > c.rolling(50).max().shift(1),
             "volume at least 1.5x normal": p.volume > 1.5 * sma(p.volume, 20).shift(1),
             "not stretched (within 3 ATR of 20-day average)": c < ma20 + 3 * a,
         }
     elif rules.setup == "pullback":
-        checks |= {
+        checks |= uptrend | {
             "dipped to the 20-day average in the last 3 days": (p.low <= ma20).rolling(3).max() == 1,
-            "turned up: closed above yesterday's high": c > p.high.shift(1),
+            "turned up: closed above yesterday's high": turned_up,
             "not overbought (RSI below 65)": rsi(c) < 65,
+        }
+    elif rules.setup == "dry-up":
+        spike = (p.volume > 2.5 * sma(p.volume, 20).shift(1)) & (c > c.shift(1))
+        normal = sma(p.volume, 50).shift(11)  # volume before the two-week window began
+        checks |= {
+            "price above its 50-day average": c > ma50,
+            "volume spike of 2.5x on an up day, 4 to 10 sessions ago": spike.shift(4).rolling(7).max() == 1,
+            "volume dried up: last 3 days below 0.7x normal": sma(p.volume, 3) < 0.7 * normal,
+            "consolidating: last 4 closes within 1.5 ATR": c.rolling(4).max() - c.rolling(4).min() < 1.5 * a,
+        }
+    elif rules.setup == "support":
+        # A price floor: the lows of 1-4 months ago and of 4-12 months ago agree within 4%.
+        recent, older = p.low.shift(20).rolling(60).min(), p.low.shift(80).rolling(170).min()
+        floor = np.minimum(recent, older)
+        held = (np.maximum(recent, older) / floor < 1.04) & (c > floor)
+        rising = (ma200 > ma200.shift(20)) & (c > ma200)
+        low3 = p.low.rolling(3).min()
+        checks |= {
+            "touched a year-old price floor or a rising 200-day average in the last 3 days":
+                (held & (low3 < 1.03 * floor)) | (rising & (low3 < 1.01 * ma200)),
+            "bounced: closed above yesterday's high": turned_up,
         }
     else:
         raise ValueError(f"Unknown setup {rules.setup!r}")
+    checks["not loss-making"] = p.sound
     entry = pd.DataFrame(True, index=c.index, columns=c.columns)
     for check in checks.values():
         entry &= check
@@ -100,4 +125,28 @@ def long_term_scores(p: Panel, rules: LongTermRules) -> pd.DataFrame:
     c = p.close
     volatility = c.pct_change(fill_method=None).rolling(252, min_periods=200).std() * np.sqrt(252)
     score = sum((c.shift(21) / c.shift(n) - 1) / volatility for n in rules.lookbacks) / len(rules.lookbacks)
-    return score.where(liquid(p) & (c > sma(c, 200)))
+    return score.where(liquid(p) & p.sound & (c > sma(c, 200)))
+
+
+# Undervalued --------------------------------------------------------------------
+def value_scores(p: Panel) -> pd.DataFrame:
+    """0-100: half for a low price against earnings, half for a high return on equity.
+
+    Only sound companies are scored, and only if cheaper than the typical stock of their
+    kind. Lenders are compared with lenders, because debt is their raw material.
+    """
+    f = p.facts
+    lender = f["lender"]
+    sound = (
+        (f["earnings"] > 0) & (f["latest_profit"] >= f["previous_profit"])
+        & (f["roe"] >= np.where(lender, 0.12, 0.15))
+        & (lender | ((f["debt_to_equity"] <= 1) & (f["cash_flow"] > 0)))
+    )
+    pool = liquid(p) & (f["earnings"] > 0)
+    out = pd.DataFrame(np.nan, index=p.close.index, columns=p.close.columns)
+    for group in (lender, ~lender):
+        pe, roe = f["pe"].where(pool & group), f["roe"].where(pool & group)
+        cheap = pe.lt(pe.median(axis=1), axis=0)
+        score = 50 * (1 - pe.rank(axis=1, pct=True)) + 50 * roe.rank(axis=1, pct=True)
+        out = out.fillna(score.where(sound & cheap))
+    return out

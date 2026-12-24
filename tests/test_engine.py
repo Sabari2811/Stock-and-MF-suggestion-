@@ -5,7 +5,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from stock_engine import backtest, panel, store, strategies, suggest, universe
+from stock_engine import analyst, backtest, intraday, panel, store, strategies, suggest, universe
 from stock_engine.nse_mcp import NseClient, NseError
 from stock_engine.panel import Panel
 from stock_engine.strategies import LongTermRules, SwingRules
@@ -16,7 +16,7 @@ DAYS = pd.bdate_range("2023-01-02", periods=420)
 def make_panel(closes: dict, benchmark=None, **overrides) -> Panel:
     c = pd.DataFrame(closes, index=DAYS[: len(next(iter(closes.values())))]).astype(float)
     f = dict(open=c.copy(), high=c * 1.01, low=c * 0.99, close=c, volume=c * 0 + 1e6, value=c * 0 + 1e9,
-             member=c.notna())
+             member=c.notna(), sound=c.notna())
     f |= overrides
     bench = pd.Series(np.linspace(100, 130, len(c)) if benchmark is None else benchmark, index=c.index)
     return Panel(**f, benchmark=bench)
@@ -106,17 +106,21 @@ def test_update_is_incremental_and_reports_errors():
         calls = []
         def call(self, url, tool, **a):
             self.calls.append((tool, a))
+            if tool == "cm_get_equity_stocks":
+                return {"stocks": [{"symbol": "NEW", "series": "EQ", "value": 20.0}, {"symbol": "TINY", "series": "EQ", "value": 1.0}] if a["symbolFilter"] == "N" else []}
             if tool == "get_top_by_volume":
                 return {"date": a["date"], "stocks": [{"symbol": "A", "traded_value": 1, "series": "EQ"}]}
             if tool == "get_corporate_actions":
                 return {"actions": []}
             return {"data": [dict(date=a["endDate"], series="EQ", open=1, high=1, low=1, close=1, prevClose=1, volume=1, totalTradedValue=1)]}
     s, fake = store.Store(":memory:"), Fake()
-    store.update(s, fake, date(2024, 1, 1), date(2024, 12, 31), log=lambda m: None)
-    full = len(fake.calls)
+    assert set(store.update(s, fake, date(2024, 1, 1), date(2024, 12, 31), log=lambda m: None)) >= {"A", "NEW"}
+    assert "TINY" not in set(s.bars()["symbol"])
+    history = lambda: sum(tool != "cm_get_equity_stocks" for tool, _ in fake.calls)  # that list is always read
+    full = history()
     fake.calls.clear()
     store.update(s, fake, date(2024, 1, 1), date(2024, 12, 31), log=lambda m: None)
-    assert len(fake.calls) < full / 5
+    assert history() < full / 5
     fake.call = lambda *a, **k: {"error": "backend down"}
     with pytest.raises(NseError):
         store._history(fake, "A", date(2024, 1, 1), date(2024, 1, 5))
@@ -152,11 +156,11 @@ def random_panel(n=6, seed=1):
     return p
 
 
-@pytest.mark.parametrize("setup", ["breakout", "pullback"])
+@pytest.mark.parametrize("setup", ["breakout", "pullback", "support"])
 def test_signals_do_not_change_when_the_future_is_removed(setup):
     p = random_panel()
     cut = 330
-    short = Panel(**{f: getattr(p, f).iloc[:cut] for f in panel.FIELDS + ["member", "benchmark"]})
+    short = Panel(**{f: getattr(p, f).iloc[:cut] for f in panel.FIELDS + ["member", "benchmark", "sound"]})
     rules = SwingRules(setup=setup)
     full = strategies.swing_signals(p, rules).entry
     assert full.to_numpy().any()
@@ -225,24 +229,26 @@ def test_long_term_owns_the_strongest_stock():
 
 
 # Suggestions --------------------------------------------------------------------
-def test_ideas_carry_levels_and_cautions(monkeypatch):
+def test_ideas_carry_levels_and_limit_the_risk(monkeypatch):
     p = random_panel()
     sig = strategies.swing_signals(p, SwingRules())
     sig.entry.iloc[-1] = [True] + [False] * 5
     monkeypatch.setattr(suggest, "swing_signals", lambda *_: sig)
-    context = {"S0": {"news": ["negative"] * 3, "analyst_upside_pct": -4, "analyst_buy_pct": 20}}
-    (idea,) = suggest.swing_ideas(p, SwingRules(), context, capital=100_000)
-    assert idea["stop_loss"] < idea["close"] < idea["buy_up_to"] < idea["target"]
+    rules = SwingRules(trail_atr=3)
+    (idea,) = suggest.swing_ideas(p, rules, 100_000)
+    assert idea["stop_loss"] < idea["close"] < idea["buy_up_to"]
     assert idea["quantity"] * (idea["close"] - idea["stop_loss"]) <= 1_000
-    assert len(idea["cautions"]) == 2
+    found = suggest.swing_ideas(p, rules, 100_000, only={"S3": {"time": "10:15"}, "S4": {"time": "11:00"}})
+    assert {i["symbol"]: i["time"] for i in found} == {"S3": "10:15", "S4": "11:00"}
+    assert found[0]["score"] >= found[1]["score"]
 
 
 def test_journal_records_once_and_tracks_with_backtest_rules(tmp_path):
     p = make_panel({"A": [100.0] * 20 + [104.0] + [130.0] * 5})
-    past = Panel(**{f: getattr(p, f).iloc[:20] for f in panel.FIELDS + ["member", "benchmark"]})
+    past = Panel(**{f: getattr(p, f).iloc[:20] for f in panel.FIELDS + ["member", "benchmark", "sound"]})
     path = tmp_path / "journal.csv"
     for _ in range(2):
-        suggest.record(path, past, SwingRules(), [{"symbol": "A"}])
+        suggest.record(path, past, "breakout", [{"symbol": "A"}])
     journal = suggest.read_journal(path)
     assert len(journal) == 1
     assert suggest.track(journal, past, SwingRules())["status"][0] == "waiting for the next session"
@@ -250,11 +256,124 @@ def test_journal_records_once_and_tracks_with_backtest_rules(tmp_path):
     assert done.status == "target" and done.return_pct > 0
 
 
-def test_long_term_ideas_are_strongest_first_and_score_is_explained():
-    p = random_panel(n=8, seed=3)
-    ideas = suggest.long_term_ideas(p, LongTermRules(), {}, 100_000)
+def test_momentum_ideas_are_strongest_first_and_score_is_explained():
+    ideas = suggest.momentum_ideas(random_panel(n=8, seed=3), LongTermRules(), 100_000)
     scores = [i["score"] for i in ideas]
     assert len(ideas) > 1 and scores == sorted(scores, reverse=True)
-    assert [i["rank"] for i in ideas] == list(range(1, len(ideas) + 1))
     for i in ideas:
         assert i["momentum_pct"] / i["volatility_pct"] == pytest.approx(i["score"], abs=0.02)
+
+
+def test_top_picks_prefer_more_checks_passed_then_more_categories():
+    lists = {"breakout": [{"symbol": s} for s in "ABC"], "momentum": [{"symbol": s} for s in "BD"]}
+    reviews = {"A": dict(passed=5, of=5), "B": dict(passed=5, of=5), "C": dict(passed=3, of=6), "D": dict(passed=2, of=2)}
+    reviews = {s: r | {"newly_listed": False, "demerged_on": None} for s, r in reviews.items()}
+    picks = suggest.top_picks(lists, reviews)
+    assert [i["symbol"] for i in picks] == ["B", "A", "C"]  # D has too few answers to judge
+    assert picks[0]["categories"] == ["breakout", "momentum"]
+
+
+def candles(last_day, volume=300):
+    """Five flat sessions with a high of 101, then the given closes at 9:15, 9:30, ..."""
+    rows = []
+    for d, day in enumerate(pd.bdate_range("2026-12-14", periods=6)):
+        for k in range(3):
+            close = last_day[k] if d == 5 else 100
+            rows.append((day + pd.Timedelta(minutes=555 + 15 * k), max(close, 100) + 1, close, volume if d == 5 else 100))
+    return pd.DataFrame(rows, columns=["at", "high", "close", "volume"]).set_index("at")
+
+
+def test_15_minute_breakout_needs_volume_and_must_hold():
+    assert intraday.breakout(candles([100, 103, 104])) == {"level": 101.0, "time": "09:30", "volume_ratio": 3.0}
+    assert intraday.breakout(candles([100, 103, 104], volume=150)) is None
+    assert intraday.breakout(candles([100, 103, 100])) is None  # fell back below the level
+    assert intraday.breakout(candles([100, 100, 100])) is None
+
+
+def test_volume_dry_up_needs_spike_then_quiet_then_tight_range():
+    n = 300
+    c = pd.Series(np.linspace(100, 160, n) + np.sin(np.arange(n)))
+    v = pd.Series(1e6, index=range(n))
+    c.iloc[-8:] = [170, 170.3, 170.1, 170.4, 170.2, 170.3, 170.1, 170.2]
+    v.iloc[-8], v.iloc[-3:] = 4e6, 4e5
+
+    def fires(closes, volumes):
+        p = make_panel({"A": closes.tolist()})
+        p.volume = pd.DataFrame({"A": volumes.to_numpy()}, index=p.close.index)
+        return bool(strategies.swing_signals(p, SwingRules(setup="dry-up")).entry.iloc[-1, 0])
+
+    assert fires(c, v)
+    no_spike, busy, loose = v.copy(), v.copy(), c.copy()
+    no_spike.iloc[-8], busy.iloc[-3:], loose.iloc[-2] = 1e6, 1e6, 185
+    assert not fires(c, no_spike)
+    assert not fires(c, busy)
+    assert not fires(loose, v)
+
+
+# Company accounts -------------------------------------------------------------
+def accounts_table(**fields):
+    ends = pd.to_datetime(["2022-03-31", "2023-03-31"])
+    return pd.DataFrame([{"symbol": "A", "field": f, "date": d, "value": float(x)}
+                         for f, xs in fields.items() for d, x in zip(ends, xs)])
+
+
+def test_accounts_are_only_known_after_the_reporting_deadline():
+    close = pd.DataFrame({"A": 10.0}, index=pd.date_range("2023-03-01", "2023-06-30"))
+    facts = panel.company_facts(accounts_table(profit=[100, 120], equity=[500, 600], shares=[100, 100], debt=[0, 60]), close)
+    assert facts["latest_profit"].loc["2023-06-13", "A"] == 100
+    assert facts["latest_profit"].loc["2023-06-14", "A"] == 120
+    assert facts["pe"].iloc[-1, 0] == pytest.approx(1000 / 120)
+    assert facts["debt_to_equity"].iloc[-1, 0] == pytest.approx(0.1)
+
+
+def test_accounts_from_before_the_listing_cannot_value_a_company():
+    close = pd.DataFrame({"A": 10.0}, index=pd.date_range("2023-06-01", "2023-06-30"))  # listed after March
+    facts = panel.company_facts(accounts_table(profit=[100, 120], equity=[500, 600], shares=[100, 100]), close)
+    assert facts["pe"].isna().all().all() and facts["roe"].isna().all().all()
+    assert facts["latest_profit"].iloc[-1, 0] == 120
+
+
+def test_ratios_are_blank_for_a_year_after_a_demerger():
+    days = pd.to_datetime(["2023-05-31", "2023-06-01", "2024-08-13", "2024-08-15"])
+    facts = {k: pd.DataFrame({"A": 1.0}, index=days) for k in ("pe", "roe", "market_cap")}
+    panel.forget_demerged(facts, action("A", "2023-06-01", "Demerger"))
+    assert facts["pe"]["A"].notna().tolist() == [True, False, False, True]
+    assert facts["market_cap"]["A"].notna().all()
+
+
+def test_review_counts_only_checks_with_data():
+    p = make_panel({"A": np.linspace(50, 100, 300)})
+    values = dict(pe=20.0, lender=False, latest_profit=12.0, previous_profit=10.0, earnings=12.0, roe=0.2,
+                  debt_to_equity=np.nan, cash_flow=-1.0, price_to_book=4.0, market_cap=5e9)
+    p.facts = {k: p.close.notna() & v if isinstance(v, bool) else p.close * 0 + v for k, v in values.items()}
+    quarters = pd.DataFrame({"symbol": "A", "field": "profit_quarter", "date": pd.to_datetime(["2023-03-31", "2024-03-31"]), "value": [4.0, 5.0]})
+    r = analyst.review(p, "A", {True: 10, False: 40}, quarters, action("A", p.close.index[-5], "Bonus 1:1").assign(type="BONUS"))
+    assert (r["passed"], r["of"]) == (5, 6)  # debt is unknown, cash flow fails
+    assert r["quarter_profit_growth_pct"] == 25 and r["market_cap_crore"] == 500
+    assert r["split_or_bonus"][0].startswith("Bonus 1:1")
+
+
+def test_one_off_profit_does_not_make_a_stock_cheap():
+    close = pd.DataFrame({"A": 10.0}, index=pd.date_range("2023-03-20", "2023-06-30"))
+    facts = panel.company_facts(accounts_table(profit=[100, 1000], equity=[500, 600], shares=[100, 100]), close)
+    assert facts["earnings"].iloc[-1, 0] == 150
+
+
+def test_value_list_drops_weak_and_expensive_companies():
+    p = make_panel({s: [100.0] * 80 for s in ["GOOD", "DEAR", "DEBT", "SHRINK", "LOSS"]})
+    row = lambda *x: p.close * 0 + np.array(x, dtype=float)
+    p.facts = {
+        "earnings": row(10, 10, 10, 10, -5), "latest_profit": row(10, 10, 10, 10, -5), "previous_profit": row(8, 8, 8, 12, 8),
+        "roe": row(.25, .3, .2, .2, -.1), "debt_to_equity": row(.1, .1, 3, .1, .1), "cash_flow": row(5, 5, 5, 5, 5),
+        "pe": row(8, 60, 9, 20, np.nan), "lender": row(0, 0, 0, 0, 0).astype(bool),
+    }
+    last = strategies.value_scores(p).iloc[-1]
+    assert last.dropna().index.tolist() == ["GOOD"]
+
+
+def test_dollar_accounts_are_converted_but_share_counts_are_not():
+    from stock_engine import fundamentals
+    usd = pd.Series([80.0], index=pd.to_datetime(["2022-01-01"]))
+    point = lambda n, x: {"meta": {"type": [n]}, n: [{"asOfDate": "2023-03-31", "currencyCode": "USD", "reportedValue": {"raw": x}}]}
+    reply = {"timeseries": {"result": [point("annualTotalDebt", 2), point("annualOrdinarySharesNumber", 7), {"meta": {"type": ["annualCurrentAssets"]}}]}}
+    assert [r[3] for r in fundamentals.parse("INFY", reply, usd)] == [160, 7]

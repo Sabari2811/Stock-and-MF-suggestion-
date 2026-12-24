@@ -9,13 +9,16 @@ from zoneinfo import ZoneInfo
 
 import pandas as pd
 
-from stock_engine import backtest, suggest
+from stock_engine import analyst, backtest, fundamentals, intraday, suggest
 from stock_engine.nse_mcp import NseClient
 from stock_engine.panel import build
-from stock_engine.rules import LONG_TERM, SWING
+from stock_engine.rules import MOMENTUM, SWING, UNDERVALUED
 from stock_engine.store import Store, update
+from stock_engine.strategies import liquid
 
 OUTPUT = Path("output")
+IND_KEYS = Path("data/ind_keys.json")
+LISTED = 10  # per swing category, as many as the backtest ever holds at once
 
 
 def main() -> None:
@@ -27,53 +30,78 @@ def main() -> None:
     bt.add_argument("--start", default="2023-01-01")
     bt.add_argument("--end")
     sg = sub.add_parser("suggest", help="print today's ideas and add them to the paper journal")
-    sg.add_argument("--capital", type=float, default=100_000, help="rupees for each of the two lists")
-    sg.add_argument("--context", help="JSON file with IND Money news and analyst views")
+    sg.add_argument("--capital", type=float, default=100_000, help="rupees, used to size each idea")
     sub.add_parser("track", help="show how past swing ideas worked out")
     args = parser.parse_args()
 
     store = Store(args.db)
+    OUTPUT.mkdir(exist_ok=True)
     if args.command == "update":
         today = datetime.now(ZoneInfo("Asia/Kolkata")).date()
         # NSE keeps five years, counted from today.
-        update(store, NseClient(), today - timedelta(days=5 * 365), today)
+        symbols = update(store, NseClient(), today - timedelta(days=5 * 365), today)
+        fundamentals.update(store, symbols, today.isoformat())
         return
 
-    panel = build(store)
+    panel = build(store, whole_market=args.command == "suggest")
     for warning in panel.warnings:
         print("Check:", warning)
     if args.command == "backtest":
         print_backtest(panel, args.start, args.end)
     elif args.command == "suggest":
-        context = suggest.load_context(args.context)
-        ideas = {
-            "date": str(panel.close.index[-1].date()),
-            "swing": suggest.swing_ideas(panel, SWING, context, args.capital),
-            "long_term": suggest.long_term_ideas(panel, LONG_TERM, context, args.capital),
-        }
-        suggest.record(OUTPUT / "journal.csv", panel, SWING, ideas["swing"])
-        path = OUTPUT / f"suggestions-{ideas['date']}.json"
-        path.write_text(json.dumps(ideas, indent=2))
-        for name in ("swing", "long_term"):
-            table = pd.DataFrame(ideas[name]).drop(columns="reasons", errors="ignore")
-            print(f"\n{name.replace('_', '-').upper()} as of {ideas['date']}")
-            print(table.to_string(index=False) if len(table) else "No stock passes every rule today.")
-        print(f"\nSaved {path}")
+        make_suggestions(store, panel, args.capital)
     else:
-        result = suggest.track(suggest.read_journal(OUTPUT / "journal.csv"), panel, SWING)
+        any_swing = next(iter(SWING.values()))  # every swing category shares its exit rules
+        result = suggest.track(suggest.read_journal(OUTPUT / "journal.csv"), panel, any_swing)
         print(result.to_string(index=False) if len(result) else "No swing ideas recorded yet.")
 
 
+def make_suggestions(store: Store, panel, capital: float) -> None:
+    day = panel.close.index[-1]
+    lists = {name: suggest.swing_ideas(panel, rules, capital) for name, rules in SWING.items()}
+    tradable = liquid(panel).loc[day] & panel.sound.loc[day]
+    hits = intraday.scan(list(tradable.index[tradable]), day)
+    if hits is not None:
+        lists["breakout-15m"] = suggest.swing_ideas(panel, SWING["breakout"], capital, only=hits)
+    for name, ideas in lists.items():
+        lists[name] = ideas = ideas[:LISTED]
+        suggest.record(OUTPUT / "journal.csv", panel, name, ideas)
+    lists["momentum"] = suggest.momentum_ideas(panel, MOMENTUM, capital)
+    lists["undervalued"] = suggest.undervalued_ideas(panel, UNDERVALUED, capital)
+
+    typical, accounts, actions = analyst.typical_pe(panel), store.accounts(), store.actions()
+    symbols = {i["symbol"] for ideas in lists.values() for i in ideas}
+    reviews = {s: analyst.review(panel, s, typical, accounts, actions) for s in sorted(symbols)}
+    out = {"date": str(day.date()), "considered": int(tradable.sum()), "categories": lists, "reviews": reviews,
+           "top": suggest.top_picks(lists, reviews)}
+    # The dashboard needs IND Money's id for each stock; `data/ind_keys.json` maps symbol to id.
+    keys = json.loads(IND_KEYS.read_text()) if IND_KEYS.exists() else {}
+    out["keys"] = {s: keys[s] for s in reviews if s in keys}
+    path = OUTPUT / f"suggestions-{out['date']}.json"
+    path.write_text(json.dumps(out, indent=1))
+    print(f"\n{out['considered']} liquid stocks considered as of {out['date']}")
+    print("\nTOP PICKS (checks passed)")
+    for i in out["top"]:
+        print(f"     {i['symbol']:<12} {i['score']}%  {', '.join(i['categories'])}")
+    for name, ideas in lists.items():
+        print(f"\n{name.upper()}")
+        for rank, i in enumerate(ideas, 1):
+            r = reviews[i["symbol"]]
+            print(f"{rank:>3}. {i['symbol']:<12} {i['close']:>10}  score {i['score']:<6} checks {r['passed']}/{r['of']}  P/E {r['pe']}")
+        if not ideas:
+            print("  No stock passes every rule today.")
+    if missing := sorted(set(reviews) - set(keys)):
+        print("\nNo IND Money id yet for:", ", ".join(missing))
+    print(f"\nSaved {path}")
+
+
 def print_backtest(panel, start, end) -> None:
-    OUTPUT.mkdir(exist_ok=True)
-    rows = {}
-    for name, result in {
-        "swing": backtest.swing(panel, SWING, start, end),
-        "long-term": backtest.long_term(panel, LONG_TERM, start, end),
-    }.items():
-        rows[name] = result.summary(panel.benchmark)
+    results = {name: backtest.swing(panel, rules, start, end) for name, rules in SWING.items()}
+    results["momentum"] = backtest.long_term(panel, MOMENTUM, start, end)
+    results["undervalued"] = backtest.undervalued(panel, UNDERVALUED, start, end)
+    for name, result in results.items():
         result.trades.to_csv(OUTPUT / f"backtest-{name}.csv", index=False)
-    print(pd.DataFrame(rows).to_string())
+    print(pd.DataFrame({n: r.summary(panel.benchmark) for n, r in results.items()}).T.to_string())
     print(f"\nAll liquid stocks, equally weighted: {backtest.cagr(backtest.equal_weight(panel, start, end)):.2f}% a year")
 
 

@@ -1,7 +1,6 @@
 """Today's suggestions, and a paper journal of how past ones worked out."""
 from __future__ import annotations
 
-import json
 from pathlib import Path
 
 import numpy as np
@@ -10,40 +9,10 @@ import pandas as pd
 from stock_engine.backtest import choose, manage, open_position
 from stock_engine.panel import Panel
 from stock_engine.strategies import (
-    LongTermRules, SwingRules, long_term_scores, market_ok, rsi, swing_signals,
+    LongTermRules, SwingRules, atr, long_term_scores, market_ok, swing_signals, value_scores,
 )
 
-JOURNAL_COLUMNS = ["date", "symbol", "close", "atr"]
-
-
-def load_context(path: str | Path | None) -> dict:
-    """Optional IND Money notes per symbol, collected through its connector.
-
-    {"INFY": {"analyst_buy_pct": 80, "analyst_upside_pct": 12, "news": ["negative", "positive"]}}
-    """
-    return json.loads(Path(path).read_text()) if path else {}
-
-
-def _cautions(symbol: str, context: dict) -> list[str]:
-    info = context.get(symbol)
-    if info is None:
-        return []
-    out = []
-    negative = info.get("news", [])[:5].count("negative")
-    if negative >= 3:
-        out.append(f"{negative} of the last 5 news items are negative")
-    if (info.get("analyst_upside_pct") or 0) < 0:
-        out.append("trades above the average analyst target")
-    return out
-
-
-def _view(symbol: str, context: dict) -> dict:
-    info = context.get(symbol, {})
-    return {
-        "analyst_buy_pct": info.get("analyst_buy_pct"),
-        "analyst_upside_pct": info.get("analyst_upside_pct"),
-        "cautions": _cautions(symbol, context),
-    }
+JOURNAL_COLUMNS = ["date", "category", "symbol", "close", "atr"]
 
 
 def _facts(p: Panel, symbol: str) -> dict:
@@ -56,66 +25,90 @@ def _facts(p: Panel, symbol: str) -> dict:
     }
 
 
-def swing_ideas(p: Panel, rules: SwingRules, context: dict, capital: float, risk=0.01, limit=10) -> list[dict]:
+def _plan(close: float, a: float, rules: SwingRules, capital: float, risk=0.01, slots=10) -> dict:
+    stop_distance = rules.stop_atr * a
+    return {
+        "buy_up_to": round(close + rules.max_gap_atr * a, 2), "stop_loss": round(close - stop_distance, 2),
+        "trail_by": round(rules.trail_atr * a, 2), "max_days": rules.max_days,
+        "quantity": int(min(capital * risk / stop_distance, capital / slots / close)),
+    }
+
+
+def swing_ideas(p: Panel, rules: SwingRules, capital: float, only: dict | None = None) -> list[dict]:
+    """Stocks with a signal at the last close, strongest first. `only` replaces the setup's own
+    signal with stocks found elsewhere (the 15-minute scan)."""
     sig = swing_signals(p, rules)
     day = p.close.index[-1]
-    today = sig.entry.loc[day]
+    rank = sig.rank.loc[day]
+    chosen = rank[sig.entry.loc[day]] if only is None else rank.reindex(list(only)).dropna()
     nifty = p.benchmark.iloc[-1] / p.benchmark.iloc[-61] - 1
     ideas = []
-    for s in sig.rank.loc[day][today].sort_values(ascending=False).index[:limit]:
+    for s in chosen.sort_values(ascending=False).index:
         close, a = float(p.close.at[day, s]), float(sig.atr.at[day, s])
-        stop_distance = rules.stop_atr * a
         ideas.append({
-            "rank": len(ideas) + 1, "symbol": s, "score": round(float(sig.rank.at[day, s]), 2),
-            "close": round(close, 2),
+            "symbol": s, "score": round(float(rank[s]), 2), "close": round(close, 2),
             "beat_nifty_60d_pct": round(100 * float(close / p.close[s].iloc[-61] - 1 - nifty), 1),
-            "daily_range_pct": round(100 * a / close, 1), "rsi": round(float(rsi(p.close[[s]]).iat[-1, 0])),
-            **_facts(p, s),
-            "buy_up_to": round(close + rules.max_gap_atr * a, 2),
-            "stop_loss": round(close - stop_distance, 2),
-            "target": round(close + rules.target_r * stop_distance, 2) if rules.target_r else None,
-            "trail_by": round(rules.trail_atr * a, 2) if rules.trail_atr else None,
-            "max_days": rules.max_days,
-            "quantity": int(min(capital * risk / stop_distance, capital / limit / close)),
-            "reasons": list(sig.checks), **_view(s, context),
+            "daily_range_pct": round(100 * a / close, 1), **_facts(p, s), **_plan(close, a, rules, capital),
+            **(only[s] if only else {}),
         })
     return ideas
 
 
-def long_term_ideas(p: Panel, rules: LongTermRules, context: dict, capital: float) -> list[dict]:
-    day = p.close.index[-1]
+def momentum_ideas(p: Panel, rules: LongTermRules, capital: float) -> list[dict]:
+    day, c = p.close.index[-1], p.close
     scores = long_term_scores(p, rules).loc[day]
-    can_buy = not rules.market_filter or bool(market_ok(p, 200).loc[day])
-    c = p.close
     ideas = []
-    for s in choose(scores, set(), rules, can_buy):
+    for s in choose(scores, set(), rules, not rules.market_filter or bool(market_ok(p, 200).loc[day])):
         close = float(c.at[day, s])
         ideas.append({
-            "rank": len(ideas) + 1, "symbol": s, "score": round(float(scores[s]), 2), "close": round(close, 2),
+            "symbol": s, "score": round(float(scores[s]), 2), "close": round(close, 2),
             # The two figures the score divides: a year's return without the last month, and volatility.
             "momentum_pct": round(100 * float(c[s].iloc[-22] / c[s].iloc[-253] - 1), 1),
             "volatility_pct": round(100 * float(c[s].pct_change(fill_method=None).iloc[-252:].std() * np.sqrt(252)), 1),
-            **_facts(p, s),
-            "return_12m_pct": round(100 * float(close / c[s].iloc[-253] - 1), 1),
-            "below_52w_high_pct": round(100 * float(1 - close / c[s].iloc[-252:].max()), 1),
-            "quantity": int(capital / rules.holdings / close), **_view(s, context),
+            **_facts(p, s), "quantity": int(capital / rules.holdings / close),
         })
     return ideas
 
 
+def undervalued_ideas(p: Panel, rules: LongTermRules, capital: float) -> list[dict]:
+    day = p.close.index[-1]
+    scores = value_scores(p).loc[day]
+    return [
+        {"symbol": s, "score": round(float(scores[s])), "close": round(float(p.close.at[day, s]), 2),
+         **_facts(p, s), "quantity": int(capital / rules.holdings / p.close.at[day, s])}
+        for s in choose(scores, set(), rules, True)
+    ]
+
+
+def top_picks(lists: dict[str, list[dict]], reviews: dict[str, dict], n: int = 10) -> list[dict]:
+    """The listed stocks that pass the largest share of the analyst's checks. Ties go to the stock
+    in more categories, then to the one with more checks answered. This order is not backtested."""
+    found: dict[str, list[str]] = {}
+    for name, ideas in lists.items():
+        for i in ideas:
+            found.setdefault(i["symbol"], []).append(name)
+    picks = [
+        {"symbol": s, "categories": names, "score": round(100 * reviews[s]["passed"] / reviews[s]["of"])}
+        for s, names in found.items()
+        # Too few answers say too little, and unknown figures must not count in a stock's favour.
+        if reviews[s]["of"] >= 4 and not reviews[s]["newly_listed"] and not reviews[s]["demerged_on"]
+    ]
+    return sorted(picks, key=lambda i: (-i["score"], -len(i["categories"]), -reviews[i["symbol"]]["of"], i["symbol"]))[:n]
+
+
 # Paper journal ------------------------------------------------------------------
-def record(path: str | Path, p: Panel, rules: SwingRules, ideas: list[dict]) -> None:
+def record(path: str | Path, p: Panel, category: str, ideas: list[dict]) -> None:
     """Add today's swing ideas once; running twice on a day changes nothing."""
     path, day = Path(path), p.close.index[-1]
-    atrs = swing_signals(p, rules).atr.loc[day]
+    atrs = atr(p).loc[day]
     new = pd.DataFrame(
-        [{"date": day, "symbol": i["symbol"], "close": p.close.at[day, i["symbol"]], "atr": atrs[i["symbol"]]} for i in ideas],
+        [{"date": day, "category": category, "symbol": i["symbol"], "close": p.close.at[day, i["symbol"]], "atr": atrs[i["symbol"]]} for i in ideas],
         columns=JOURNAL_COLUMNS,
     )
     old = read_journal(path)
     both = pd.concat([f for f in (old, new) if len(f)]) if len(old) or len(new) else new
     path.parent.mkdir(parents=True, exist_ok=True)
-    both.drop_duplicates(["date", "symbol"]).to_csv(path, index=False)
+    both.drop_duplicates(["date", "category", "symbol"]).to_csv(path, index=False)
 
 
 def read_journal(path: str | Path) -> pd.DataFrame:
@@ -126,10 +119,10 @@ def read_journal(path: str | Path) -> pd.DataFrame:
 
 def track(journal: pd.DataFrame, p: Panel, rules: SwingRules) -> pd.DataFrame:
     """Replay each recorded idea with the same entry and exit rules as the backtest."""
-    dates, atrs = p.close.index, swing_signals(p, rules).atr
+    dates, atrs = p.close.index, atr(p)
     rows = []
     for idea in journal.itertuples():
-        row = {"date": idea.date, "symbol": idea.symbol, "status": "waiting for the next session", "return_pct": np.nan}
+        row = {"date": idea.date, "category": idea.category, "symbol": idea.symbol, "status": "waiting for the next session", "return_pct": np.nan}
         rows.append(row)
         s = p.renamed.get(idea.symbol, idea.symbol)
         after = np.flatnonzero(dates > idea.date)
@@ -151,4 +144,4 @@ def track(journal: pd.DataFrame, p: Panel, rules: SwingRules) -> pd.DataFrame:
                 price, row["status"] = done
                 break
         row["return_pct"] = round(100 * (price / entry - 1), 2)
-    return pd.DataFrame(rows, columns=["date", "symbol", "status", "return_pct"])
+    return pd.DataFrame(rows, columns=["date", "category", "symbol", "status", "return_pct"])

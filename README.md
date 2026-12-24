@@ -1,14 +1,14 @@
 # Stock suggestion engine
 
 Suggests NSE stocks for **swing** trades (days to weeks) and **long-term** holding (months),
-and tests its own rules on past data. It never places orders. For research and paper trading,
+grouped by category, reviews each company's accounts, and tests its own rules on past data. It never places orders. For research and paper trading,
 not investment advice.
 
 ## Run it
 
 ```
 pip install -r requirements.txt
-python -m stock_engine update                     # first run: about 15 minutes, then quick
+python -m stock_engine update                     # first run: 15 minutes or more, then quick
 python -m stock_engine suggest --capital 500000   # today's ideas; also logs them on paper
 python -m stock_engine track                      # how past swing ideas worked out
 python -m stock_engine backtest --start 2023-01-01
@@ -21,7 +21,11 @@ pytest -q
   `nse-bhavcopy` (daily history, five years) and `nse-cm-market` (current day). The engine
   reads the first one directly.
 - **IND Money connector**, used by the dashboard inside Claude for live prices, bids, news and
-  analyst views. `suggest --context notes.json` adds the same views to the command-line list.
+  analyst views.
+- **Yahoo Finance** company accounts (`fundamentals.py`), refreshed weekly: about four yearly
+  reports plus recent quarters. This is an unofficial address that may change or stop.
+- **INDstocks API** for 15-minute candles. Set `INDSTOCKS_TOKEN`; without it the 15-minute
+  category is skipped.
 - Downloads stay in `data/`, which git ignores. NSE describes this data as being for information
   and education; its website terms bar redistribution. Do not commit it.
 
@@ -30,31 +34,55 @@ symbols (ZOMATO to ETERNAL); dropping days where NSE returns a company's bond in
 share. Large bond issuers such as NTPC, PFC and REC lose much of 2022-24 this way, so they are
 mostly missing from the backtest for those years.
 
+Accounts are used only once a company had to publish them. Ratios are left blank when the
+accounts predate the company's listing (the IPO changed its share count) or a demerger in the past
+year (its profit still includes the business that left).
+
 ## Rules (`stock_engine/rules.py`)
 
-- **Universe:** stocks among the 50 most traded in at least three weekly snapshots over the past
-  year, trading Rs 25 crore a day. Built from what was known on each date, so the test has no
-  hindsight about which stocks became popular.
-- **Swing:** NIFTY above its 50-day average; stock in an uptrend and beating NIFTY; dips to its
-  20-day average, then closes above the previous high with RSI below 65. Buy next open. Stop
-  2 ATR below entry, trailed 3 ATR below the highest close; out after 60 sessions.
-- **Long term:** top 15 by 12-month return (skipping the last month) divided by volatility,
-  above the 200-day average. Reviewed monthly; sold on leaving the top 30. No new buys while
-  NIFTY is below its 200-day average.
+Today's ideas come from every NSE share trading Rs 25 crore on a typical day (426 on 24 Dec 2026).
+Backtests use a narrower list, because only that one can be rebuilt without hindsight: stocks among
+the 50 most traded in at least three weekly snapshots over the previous year. No category takes a
+company whose latest accounts show a loss.
 
-## Results, after 0.22% cost per side
+| Category | A stock qualifies when |
+|---|---|
+| Volume dry-up | 2.5x volume on an up day 4-10 sessions ago, then 3 days below 0.7x, last 4 closes within 1.5 ATR, above the 50-day average |
+| 1-day breakout | highest close in 50 days on 1.5x volume, in an uptrend, beating NIFTY |
+| 15-minute breakout | a 15-minute close above the last 5 sessions' high on 2x volume, still above at the close |
+| Support bounce | touched a year-old floor or a rising 200-day average, then closed above the previous high |
+| Pullback | uptrend, beating NIFTY, dipped to the 20-day average and turned up, RSI below 65 |
+| Momentum | top 15 by 12-month return (skipping the last month) divided by volatility |
+| Undervalued | profit not falling, good return on equity, modest debt, cash generated, P/E below the median of its kind |
 
-| | Swing | Long term | NIFTY ETF |
+The first five are swing trades: buy the next open, stop 2 ATR below entry, trailed 3 ATR below the
+highest close, out after 60 sessions. All but the 15-minute one need NIFTY above its 50-day average.
+The last two are reviewed monthly and sold on leaving the top 30.
+
+`analyst.py` then checks each pick: yearly and quarterly profit, return on equity, debt, cash flow,
+P/E against the typical one, trend, and recent splits or bonuses. "Top picks" orders the listed
+stocks by the share of checks passed. That ordering is a judgement, not a tested rule.
+
+## Results, a year, after 0.22% cost per side
+
+| | Jul 2023-Dec 2024 | 2025 to 24 Dec 2026 | Worst fall, 2025-26 |
 |---|---|---|---|
-| 2023-24, used to choose the rules | 15.7% a year | 50.4% a year | 15.2% a year |
-| **2025-26, not used to choose** | **4.5% a year** | **9.8% a year** | **4.3% a year** |
-| Worst fall, 2025-26 | -14.7% | -20.5% | -14.8% |
+| NIFTY ETF | 15.8% | 4.3% | -14.8% |
+| Volume dry-up | 27.2% | -9.2% | -23.7% |
+| 1-day breakout | 13.9% | -7.6% | -30.3% |
+| Support bounce | -0.5% | -4.0% | -23.2% |
+| Pullback | 15.8% | 0.0% | -16.4% |
+| Momentum | 40.2% | 8.3% | -22.0% |
+| Undervalued | -6.1% (4 trades) | 2.6% | -16.7% |
+| 15-minute breakout | not tested | not tested | |
 
-The swing rules have shown no edge over simply holding NIFTY. Long term did better on unseen
-data, but that is one two-year window, with larger falls than NIFTY (-32% at worst over
-2023-26). Neither uses company financials: no source for them is connected yet.
+Only momentum beat NIFTY in 2025-26, with larger falls. Every swing category lost to it. The rules
+were not tuned on 2025-26, but that period has now been looked at, so tuning needs fresh data.
+Tests cover the narrower stock list, not the smaller companies that now also appear.
 
 ## Dashboard
 
 `dashboard/index.html` is the source of the paper-trading page on claude.ai. It needs the
 `Indmoney MCP` connector and stores ideas and paper trades in the page's private database.
+To refresh it, run `update` and `suggest`, then store `output/suggestions-DATE.json` as the document
+`ideas/latest`. `data/ind_keys.json` maps each symbol to its IND Money id.
