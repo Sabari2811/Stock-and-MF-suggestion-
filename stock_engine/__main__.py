@@ -66,7 +66,7 @@ def make_suggestions(store: Store, panel, capital: float) -> None:
     if hits is not None:
         lists["breakout-15m"] = suggest.swing_ideas(panel, SWING["breakout"], capital, only=hits)
     bought = deals.big_buyers(store.deals(), panel.close.index)
-    crore = {d["symbol"]: d["bought_crore"] for d in bought if tradable.get(d["symbol"], False)}
+    crore = {d["symbol"]: d["bought_crore"] for d in bought if tradable.get(d["symbol"], False) and not d["transfer"]}
     found = suggest.swing_ideas(panel, SWING["breakout"], capital, only={s: {"bought_crore": x} for s, x in crore.items()})
     lists["large-deals"] = sorted(found, key=lambda i: -i["bought_crore"])
     for name, ideas in lists.items():

@@ -41,6 +41,15 @@ def update(store, log=print) -> None:
         log(f"{len(rows)} {kind} deals" + (f" for {rows[0][0]}" if rows else ""))
 
 
+def is_transfer(buyers: pd.Series, clients: pd.Series) -> bool:
+    """Whether every big buyer matches a seller of the same first name and size, such as one
+    fund house moving shares between two of its funds."""
+    def matched(name, crore):
+        same_name = clients.index.str.split().str[0] == name.split()[0]
+        return bool((same_name & (abs(clients + crore) <= 0.02 * crore)).any())
+    return all(matched(name, crore) for name, crore in buyers.items())
+
+
 def big_buyers(deals: pd.DataFrame, sessions: pd.DatetimeIndex) -> list[dict]:
     """Stocks with a client who bought at least Rs 10 crore more than they sold over the last
     few sessions, largest first."""
@@ -58,6 +67,7 @@ def big_buyers(deals: pd.DataFrame, sessions: pd.DatetimeIndex) -> list[dict]:
         out.append({
             "symbol": symbol, "name": mine["name"].iloc[-1], "last_deal": f"{mine['date'].max():%Y-%m-%d}",
             "bought_crore": round(buyers.sum(), 1), "buyers": rows(buyers[:3]), "more_buyers": max(len(buyers) - 3, 0),
+            "transfer": is_transfer(buyers, clients),
             "sellers": rows(clients[clients <= -MIN_CRORE][:3]),
         })
     return sorted(out, key=lambda d: -d["bought_crore"])
