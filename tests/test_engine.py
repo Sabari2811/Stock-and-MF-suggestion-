@@ -5,7 +5,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from stock_engine import analyst, backtest, chart_patterns, deals, intraday, panel, price_action, store, strategies, suggest, universe
+from stock_engine import analyst, backtest, chart_patterns, deals, intraday, panel, price_action, rules, store, strategies, suggest, universe
 from stock_engine.nse_mcp import NseClient, NseError
 from stock_engine.panel import Panel
 from stock_engine.strategies import LongTermRules, SwingRules
@@ -286,6 +286,20 @@ def test_momentum_ideas_are_strongest_first_and_score_is_explained():
     assert len(ideas) > 1 and scores == sorted(scores, reverse=True)
     for i in ideas:
         assert i["momentum_pct"] / i["volatility_pct"] == pytest.approx(i["score"], abs=0.02)
+
+
+def test_bar_names_three_and_puts_the_soundest_first():
+    n = len(DAYS)
+    wobble = 1 + 0.01 * np.sin(np.arange(n))
+    p = make_panel({s: np.linspace(100, end, n) * wobble for s, end in zip("ABCDE", (500, 400, 300, 200, 900))})
+    p.tested = p.member.copy()
+    p.tested["E"] = False  # the strongest, but not a stock the backtest could have held
+    out = suggest.bar(p, rules.BAR, 100_000)
+    assert [i["symbol"] for i in out["picks"]] == ["A", "B", "C"] and out["keep"] == list("ABCD")
+    reviews = {"A": {"passed": 3, "of": 6}, "B": {"passed": 5, "of": 6}, "C": {"passed": 2, "of": 2}}
+    assert [i["symbol"] for i in suggest.first_choice(out["picks"], reviews)] == ["B", "A", "C"]
+    p.benchmark = pd.Series(np.linspace(130, 100, n), index=p.close.index)
+    assert suggest.bar(p, rules.BAR, 100_000)["picks"] == []
 
 
 def test_top_picks_prefer_more_checks_passed_then_more_categories():

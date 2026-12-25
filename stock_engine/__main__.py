@@ -12,7 +12,7 @@ import pandas as pd
 from stock_engine import analyst, backtest, deals, fundamentals, intraday, suggest
 from stock_engine.nse_mcp import NseClient
 from stock_engine.panel import build
-from stock_engine.rules import MOMENTUM, SWING, UNDERVALUED
+from stock_engine.rules import BAR, MOMENTUM, SWING, UNDERVALUED
 from stock_engine.store import Store, update
 from stock_engine.strategies import liquid
 
@@ -83,9 +83,11 @@ def make_suggestions(store: Store, panel, capital: float) -> None:
     lists["chart-patterns"] = shapes[:SHAPES_LISTED]
 
     typical, accounts, actions = analyst.typical_pe(panel), store.accounts(), store.actions()
-    symbols = {i["symbol"] for ideas in lists.values() for i in ideas}
+    bar = suggest.bar(panel, BAR, capital)
+    symbols = {i["symbol"] for ideas in [*lists.values(), bar["picks"]] for i in ideas}
     reviews = {s: analyst.review(panel, s, typical, accounts, actions) for s in sorted(symbols)}
-    out = {"date": str(day.date()), "considered": int(tradable.sum()), "categories": lists, "reviews": reviews,
+    bar["picks"] = suggest.first_choice(bar["picks"], reviews)
+    out = {"date": str(day.date()), "considered": int(tradable.sum()), "bar": bar, "categories": lists, "reviews": reviews,
            "deals": bought[:DEALS_SHOWN], "minutes": {"covered": len(minutes or {}), "of": int(tradable.sum())}, "top": suggest.top_picks(top_lists, reviews)}
     # The dashboard needs IND Money's id for each stock; `data/ind_keys.json` maps symbol to id.
     keys = json.loads(IND_KEYS.read_text()) if IND_KEYS.exists() else {}
@@ -93,6 +95,7 @@ def make_suggestions(store: Store, panel, capital: float) -> None:
     path = OUTPUT / f"suggestions-{out['date']}.json"
     path.write_text(json.dumps(out, indent=1))
     print(f"\n{out['considered']} liquid stocks considered as of {out['date']}")
+    print("\nSUGGESTIONS BAR:", ", ".join(i["symbol"] for i in bar["picks"]) or "nothing to buy, NIFTY is below its 200-day average")
     print("\nTOP PICKS (checks passed)")
     for i in out["top"]:
         print(f"     {i['symbol']:<12} {i['score']}%  {', '.join(i['categories'])}")
@@ -111,6 +114,7 @@ def make_suggestions(store: Store, panel, capital: float) -> None:
 def print_backtest(panel, start, end) -> None:
     results = {name: backtest.swing(panel, rules, start, end) for name, rules in SWING.items()}
     results["momentum"] = backtest.long_term(panel, MOMENTUM, start, end)
+    results["suggestions bar"] = backtest.long_term(panel, BAR, start, end)
     results["undervalued"] = backtest.undervalued(panel, UNDERVALUED, start, end)
     for name, result in results.items():
         result.trades.to_csv(OUTPUT / f"backtest-{name}.csv", index=False)

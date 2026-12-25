@@ -1,6 +1,7 @@
 """Today's suggestions, and a paper journal of how past ones worked out."""
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -157,6 +158,20 @@ def momentum_ideas(p: Panel, rules: LongTermRules, capital: float) -> list[dict]
             **_facts(p, s), "quantity": int(capital / rules.holdings / close),
         })
     return ideas
+
+
+def bar(p: Panel, rules: LongTermRules, capital: float) -> dict:
+    """The few stocks the suggestions bar names, chosen among the most traded stocks, as in the backtest."""
+    p = replace(p, member=p.member if p.tested is None else p.tested)
+    ranked = long_term_scores(p, rules).iloc[-1].dropna().sort_values(ascending=False)
+    picks = momentum_ideas(p, rules, capital)
+    return {"picks": picks, "keep": list(ranked.index[: rules.keep_within]), "ranked": len(ranked)}
+
+
+def first_choice(picks: list[dict], reviews: dict[str, dict]) -> list[dict]:
+    """The largest share of company checks passed first; ties keep the momentum order."""
+    share = lambda r: r["passed"] / r["of"] if r["of"] >= 4 else 0  # noqa: E731
+    return sorted(picks, key=lambda i: -share(reviews[i["symbol"]]))
 
 
 def undervalued_ideas(p: Panel, rules: LongTermRules, capital: float) -> list[dict]:

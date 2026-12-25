@@ -28,6 +28,7 @@ class Panel:
     facts: dict[str, pd.DataFrame] = field(default_factory=dict)  # company accounts, see `company_facts`
     renamed: dict[str, str] = field(default_factory=dict)
     warnings: list[str] = field(default_factory=list)
+    tested: pd.DataFrame | None = None  # `member` as the backtests see it, when the whole market is open
 
 
 def find_renames(bars: pd.DataFrame) -> dict[str, str]:
@@ -175,7 +176,7 @@ def build(store: Store, whole_market: bool = False) -> Panel:
     # The benchmark ETF trades every session, so its dates are the calendar.
     wide = {f: w.reindex(benchmark.index).drop(columns=BENCHMARK) for f, w in wide.items()}
     fill_short_gaps(wide)
-    member = member_mask(leaders, benchmark.index, wide["close"].columns)
+    member = tested = member_mask(leaders, benchmark.index, wide["close"].columns)
     accounts["symbol"] = accounts["symbol"].map(lambda s: _final_name(s, renames))
     accounts = accounts.drop_duplicates(["symbol", "field", "date"], keep="last")
     if whole_market:
@@ -186,4 +187,4 @@ def build(store: Store, whole_market: bool = False) -> Panel:
     sound = ~(facts["latest_profit"] <= 0)
     forget_demerged(facts, actions)
     return Panel(**wide, member=member, benchmark=benchmark, facts=facts, sound=sound,
-                 renamed={old: _final_name(old, renames) for old in renames}, warnings=warnings)
+                 renamed={old: _final_name(old, renames) for old in renames}, warnings=warnings, tested=tested)
