@@ -21,4 +21,7 @@ SWING["price-action"] = SwingRules(setup="price-action", target_r=3.0, trail_atr
 # Triangles and flags reuse those exits; nothing was tuned for them.
 SWING["chart-patterns"] = replace(SWING["price-action"], setup="chart-patterns")
 MOMENTUM = LongTermRules(lookbacks=(252,), holdings=15, keep_within=30, market_filter=True)
+# The suggestions bar: the three strongest momentum stocks. Requiring sound accounts as well was tried
+# and lost money in 2025-26, so accounts only decide which of the three comes first.
+BAR = replace(MOMENTUM, holdings=3, keep_within=6)
 UNDERVALUED = LongTermRules(holdings=15, keep_within=30)

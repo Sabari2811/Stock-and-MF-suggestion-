@@ -67,6 +67,11 @@ highest close, out after 60 sessions. Price action, triangles and flags differ: 
 sell at three times that risk. All but the 15-minute and large-deal ones need NIFTY above its 50-day average.
 The last two are reviewed monthly and sold on leaving the top 30.
 
+The **suggestions bar** names the three strongest momentum stocks among the most traded ones, the same list the
+backtest uses. The one passing the most company checks is the first choice. Sell at a month end when a stock leaves
+the top six. Requiring sound accounts returned 37.6% in 2023-24 but -7.2% in 2025-26, so it was dropped; both
+periods have therefore been looked at, and neither is a clean test of the bar.
+
 `analyst.py` then checks each pick: yearly and quarterly profit, return on equity, debt, cash flow,
 P/E against the typical one, trend, and recent splits or bonuses. "Top picks" orders the listed
 stocks by the share of checks passed. That ordering is a judgement, not a tested rule.
@@ -77,6 +82,7 @@ stocks by the share of checks passed. That ordering is a judgement, not a tested
 |---|---|---|---|
 | NIFTY ETF | 15.8% | 4.3% | -14.8% |
 | Price action | 18.5% | 2.9% | -16.5% |
+| Suggestions bar | 40.6% (11 sales) | 42.8% (11 sales) | -28.7% |
 | Triangles and flags | -0.4% | -1.1% | -15.2% |
 | Volume dry-up | 27.2% | -9.2% | -23.7% |
 | 1-day breakout | 13.9% | -7.6% | -30.3% |
@@ -86,7 +92,8 @@ stocks by the share of checks passed. That ordering is a judgement, not a tested
 | Undervalued | -6.1% (4 trades) | 2.6% | -16.7% |
 | 15-minute breakout, large deals | not tested | not tested | |
 
-Only momentum beat NIFTY in 2025-26, with larger falls. Every swing category lost to it. The rules
+Only momentum, and the suggestions bar built on it, beat NIFTY in 2025-26, with larger falls. **One stock made that
+difference:** without CUPID, momentum returns -4.4% a year and the bar -4.2%. Every swing category lost to it. The rules
 were not tuned on 2025-26, but that period has now been looked at, so tuning needs fresh data.
 For price action, the target and the listing order were picked from five variants on the earlier period, so its
 18.5% is flattering; 2025-26 was run afterwards, and once more after a bug fix (3.6% before it). Stocks with both a daily and a weekly pattern did no better.
