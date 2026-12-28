@@ -53,6 +53,7 @@ company whose latest accounts show a loss.
 |---|---|
 | Price action | on daily or finished weekly candles: a breakout above a level touched twice, its retest, a double bottom, inverse head and shoulders, ascending triangle or bull flag (all on 1.5x volume, except the retest), or a bounce off support touched twice |
 | Triangles and flags | two converging lines touched five times, or a sharp rise and a short rest, on daily, weekly or 15-minute candles (`chart_patterns.py`); listed when broken out on 1.5x volume or still forming |
+| Cup and other patterns | cup and handle, saucer, double or triple bottom, inverse head and shoulders or falling wedge on daily or finished weekly candles (`base_patterns.py`); listed when broken out on 1.5x volume or still forming |
 | Volume dry-up | 2.5x volume on an up day 4-10 sessions ago, then 3 days below 0.7x, last 4 closes within 1.5 ATR, above the 50-day average |
 | 1-day breakout | highest close in 50 days on 1.5x volume, in an uptrend, beating NIFTY |
 | 15-minute breakout | a 15-minute close above the last 5 sessions' high on 2x volume, still above at the close |
@@ -63,7 +64,7 @@ company whose latest accounts show a loss.
 | Undervalued | profit not falling, good return on equity, modest debt, cash generated, P/E below the median of its kind |
 
 All but the last two are swing trades: buy the next open, stop 2 ATR below entry, trailed 3 ATR below the
-highest close, out after 60 sessions. Price action, triangles and flags differ: the stop sits under the pattern's level and they
+highest close, out after 60 sessions. The three pattern categories differ: the stop sits under the pattern's level and they
 sell at three times that risk. All but the 15-minute and large-deal ones need NIFTY above its 50-day average.
 The last two are reviewed monthly and sold on leaving the top 30.
 
@@ -84,6 +85,7 @@ stocks by the share of checks passed. That ordering is a judgement, not a tested
 | Price action | 18.5% | 2.9% | -16.5% |
 | Suggestions bar | 40.6% (11 sales) | 42.8% (11 sales) | -28.7% |
 | Triangles and flags | -0.4% | -1.1% | -15.2% |
+| Cup and other patterns | 4.3% | -4.3% | -12.8% |
 | Volume dry-up | 27.2% | -9.2% | -23.7% |
 | 1-day breakout | 13.9% | -7.6% | -30.3% |
 | Support bounce | -0.5% | -4.0% | -23.2% |
@@ -98,7 +100,10 @@ were not tuned on 2025-26, but that period has now been looked at, so tuning nee
 For price action, the target and the listing order were picked from five variants on the earlier period, so its
 18.5% is flattering; 2025-26 was run afterwards, and once more after a bug fix (3.6% before it). Stocks with both a daily and a weekly pattern did no better.
 Triangles and flags reuse the price-action exits untuned. Their test covers daily and weekly breakouts only, and they
-are kept out of "Top picks". INDstocks gives about five sessions of 15-minute candles, too few to test.
+are kept out of "Top picks". Cups and other bases use the same
+exits, also untuned, and are kept out too. Rectangles were dropped after the earlier period and a bug in the inverse head and
+shoulders was fixed after both had been seen. Cup and handle averaged +8.2% a trade before costs in 2023-24 (8 trades) and
++2.2% in 2025-26 (12), too few to rely on. INDstocks gives about five sessions of 15-minute candles, too few to test.
 Tests cover the narrower stock list, not the smaller companies that now also appear.
 
 ## Dashboard
