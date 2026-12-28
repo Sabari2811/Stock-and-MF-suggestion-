@@ -6,9 +6,10 @@ from dataclasses import dataclass, field
 import numpy as np
 import pandas as pd
 
-from stock_engine import chart_patterns, price_action
+from stock_engine import base_patterns, chart_patterns, price_action
 from stock_engine.panel import Panel
 
+SHAPES = {"chart-patterns": chart_patterns, "base-patterns": base_patterns}  # setups drawn as shapes
 MIN_DAILY_VALUE = 25e7  # Rs 25 crore median traded per day, so orders can be filled
 
 
@@ -44,7 +45,7 @@ def market_ok(p: Panel, days: int) -> pd.Series:
 # Swing ----------------------------------------------------------------------
 @dataclass(frozen=True)
 class SwingRules:
-    setup: str = "breakout"  # or "pullback", "dry-up", "support", "price-action", "chart-patterns"
+    setup: str = "breakout"  # or "pullback", "dry-up", "support", "price-action", "chart-patterns", "base-patterns"
     stop_atr: float = 2.0
     target_r: float | None = 2.0  # profit target as a multiple of the risk; None = trail only
     trail_atr: float | None = None  # stop follows the highest close by this many ATRs
@@ -79,8 +80,9 @@ def swing_signals(p: Panel, rules: SwingRules) -> SwingSignals:
     if rules.setup == "price-action":
         scans = [lambda x, r, f=f: price_action.scan(x, r, f) for f in (price_action.DAILY, price_action.WEEKLY)]
         return _on_patterns(p, a, strength / (a / c), checks | {"not loss-making": p.sound}, *scans)
-    if rules.setup == "chart-patterns":
-        scans = [lambda x, r, f=f: chart_patterns.breakouts(x, r, f) for f in (chart_patterns.DAILY, chart_patterns.WEEKLY)]
+    if rules.setup in SHAPES:
+        kind = SHAPES[rules.setup]
+        scans = [lambda x, r, f=f: chart_patterns.breakouts(x, r, f, kind.judge) for f in (kind.DAILY, kind.WEEKLY)]
         return _on_patterns(p, a, strength / (a / c), checks | {"not loss-making": p.sound}, *scans)
     if rules.setup == "breakout":
         checks |= uptrend | {

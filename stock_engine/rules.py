@@ -18,8 +18,9 @@ SWING = {name: _swing(name) for name in ("dry-up", "breakout", "support", "pullb
 # times the risk without a trailing stop did best. Listing stocks with both a daily and a weekly
 # pattern first did worse than listing by strength alone.
 SWING["price-action"] = SwingRules(setup="price-action", target_r=3.0, trail_atr=None, max_days=60)
-# Triangles and flags reuse those exits; nothing was tuned for them.
-SWING["chart-patterns"] = replace(SWING["price-action"], setup="chart-patterns")
+# Triangles, flags, cups and other bases reuse those exits; nothing was tuned for them.
+for _name in ("chart-patterns", "base-patterns"):
+    SWING[_name] = replace(SWING["price-action"], setup=_name)
 MOMENTUM = LongTermRules(lookbacks=(252,), holdings=15, keep_within=30, market_filter=True)
 # The suggestions bar: the three strongest momentum stocks. Requiring sound accounts as well was tried
 # and lost money in 2025-26, so accounts only decide which of the three comes first.

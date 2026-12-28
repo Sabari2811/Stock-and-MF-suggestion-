@@ -5,7 +5,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from stock_engine import analyst, backtest, chart_patterns, deals, intraday, panel, price_action, rules, store, strategies, suggest, universe
+from stock_engine import analyst, backtest, base_patterns, chart_patterns, deals, intraday, panel, price_action, rules, store, strategies, suggest, universe
 from stock_engine.nse_mcp import NseClient, NseError
 from stock_engine.panel import Panel
 from stock_engine.strategies import LongTermRules, SwingRules
@@ -180,9 +180,9 @@ def random_panel(n=6, seed=1):
     return p
 
 
-@pytest.mark.parametrize("setup", ["breakout", "pullback", "support", "price-action", "chart-patterns"])
+@pytest.mark.parametrize("setup", ["breakout", "pullback", "support", "price-action", "chart-patterns", "base-patterns"])
 def test_signals_do_not_change_when_the_future_is_removed(setup):
-    p = random_panel()
+    p = random_panel(60 if setup == "base-patterns" else 6)  # bases are rare
     cut = 330
     short = Panel(**{f: getattr(p, f).iloc[:cut] for f in panel.FIELDS + ["member", "benchmark", "sound"]})
     rules = SwingRules(setup=setup)
@@ -358,11 +358,11 @@ def test_reversal_patterns_break_their_neckline():
     assert "Inverse head and shoulders" in patterns_on(shoulders, -1, volume=loud(len(shoulders), len(shoulders) - 1))[0]
 
 
-def shape_on(path, heavy=True):
+def shape_on(path, heavy=True, shape=chart_patterns.DAILY, judge=chart_patterns.judge):
     """The pattern on the last candle of a path whose ATR is 2."""
     f = pd.DataFrame(dict(zip(["open", "high", "low", "close"], one_stock(path))))
     flat = f["close"] * 0
-    return chart_patterns.latest(f, flat + 2, flat + (3 if heavy else 1), chart_patterns.DAILY)
+    return chart_patterns.latest(f, flat + 2, flat + (3 if heavy else 1), shape, judge)
 
 
 ASCENDING = leg(92, 110, 100, 110, 103, 110, 106, steps=6) + [107, 108]
@@ -389,11 +389,58 @@ def test_flag_needs_a_sharp_rise_and_a_shallow_rest():
     assert shape_on(base + [101, 102, 103, 104, 105] + [104.5, 104, 103.8, 103.5, 103.2]) is None
 
 
+def bowl(rim, depth, n):
+    """A round dip: the closes of a parabola from rim to rim."""
+    return [rim - depth * (1 - (2 * k / n - 1) ** 2) for k in range(1, n + 1)]
+
+
+def base_on(path, heavy=True):
+    return shape_on(path, heavy, base_patterns.DAILY, base_patterns.judge)
+
+
+CUP = leg(90, 120, steps=20) + bowl(120, 24, 60)
+HANDLE = [118, 116, 115, 114, 116, 117]
+
+
+def test_cup_needs_a_round_bowl_a_prior_rise_and_a_shallow_handle():
+    forming = base_on(CUP + HANDLE)
+    assert (forming.name, forming.status) == ("Cup and handle", "forming")
+    assert forming.level == pytest.approx(120.1) and forming.stop == pytest.approx(118.1)
+    assert base_on(CUP + HANDLE + [122]).status == "breakout"
+    assert base_on(CUP + HANDLE + [122], heavy=False) is None
+    pointed = leg(90, 120, 96, 120, steps=30) + HANDLE
+    assert base_on(pointed) is None or base_on(pointed).name != "Cup and handle"
+    deep = CUP + [116, 111, 107, 104, 108, 112, 116]
+    assert base_on(deep) is None or base_on(deep).name != "Cup and handle"
+
+
+def test_saucer_is_a_bowl_without_a_handle():
+    path = leg(110, 120, steps=20) + bowl(120, 24, 60)[:-2]
+    assert (base_on(path).name, base_on(path).status) == ("Saucer", "forming")
+
+
+def test_bases_after_a_fall_break_their_neckline():
+    double = leg(130, 100, 110, 100, 108, steps=12)
+    assert (base_on(double).name, base_on(double).status) == ("Double bottom", "forming")
+    assert base_on(double + [112]).status == "breakout"
+    triple = leg(130, 100, 110, 100, 110, 100, 108, steps=12)
+    assert base_on(triple).name == "Triple bottom"
+    shoulders = leg(130, 105, 112, 98, 112, 105, 111, steps=12)
+    assert base_on(shoulders).name == "Inverse head and shoulders"
+    assert base_on(leg(130, 100, 110, 92, 100, steps=12)) is None  # a lower low is not a base
+
+
+def test_falling_wedge_is_not_a_triangle():
+    path = leg(120, 126, 108, 117, 104, 110, 101, steps=8) + [102, 103]
+    assert base_on(path).name == "Falling wedge"
+    assert shape_on(path) is None
+
+
 def test_shape_ideas_plan_a_forming_pattern_from_its_line():
     n = 200
     path = [90 + 0.01 * i for i in range(n)] + ASCENDING
     p = make_panel({"A": path})
-    (idea,) = suggest.shape_ideas(p, SwingRules(target_r=3), 100_000, {})
+    (idea,) = suggest.shape_ideas(p, SwingRules("chart-patterns", target_r=3), 100_000, {})
     shape = idea["shapes"][0]
     assert (shape["timeframe"], shape["status"]) == ("daily", "forming")
     assert idea["stop_loss"] < idea["close"] < idea["entry"] == shape["level"] < idea["target"]

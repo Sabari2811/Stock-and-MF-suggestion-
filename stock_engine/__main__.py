@@ -14,7 +14,7 @@ from stock_engine.nse_mcp import NseClient
 from stock_engine.panel import build
 from stock_engine.rules import BAR, MOMENTUM, SWING, UNDERVALUED
 from stock_engine.store import Store, update
-from stock_engine.strategies import liquid
+from stock_engine.strategies import SHAPES, liquid
 
 OUTPUT = Path("output")
 IND_KEYS = Path("data/ind_keys.json")
@@ -60,7 +60,7 @@ def main() -> None:
 
 def make_suggestions(store: Store, panel, capital: float) -> None:
     day = panel.close.index[-1]
-    lists = {name: suggest.swing_ideas(panel, rules, capital) for name, rules in SWING.items() if name != "chart-patterns"}
+    lists = {name: suggest.swing_ideas(panel, rules, capital) for name, rules in SWING.items() if name not in SHAPES}
     tradable = liquid(panel).loc[day] & panel.sound.loc[day]
     minutes = intraday.fetch(list(tradable.index[tradable]), day)
     if minutes is not None:
@@ -74,13 +74,17 @@ def make_suggestions(store: Store, panel, capital: float) -> None:
         lists[name] = ideas = ideas[:LISTED]
         suggest.record(OUTPUT / "journal.csv", panel, name, ideas)
     # Kept out of the top picks: many are still forming, and the breakouts lost money in both tests.
-    shapes = suggest.shape_ideas(panel, SWING["chart-patterns"], capital, minutes or {})
-    suggest.record(OUTPUT / "journal.csv", panel, "chart-patterns", [i for i in shapes if i["shapes"][0]["status"] == "breakout"])
+    shapes = {
+        "base-patterns": suggest.shape_ideas(panel, SWING["base-patterns"], capital, {}),
+        "chart-patterns": suggest.shape_ideas(panel, SWING["chart-patterns"], capital, minutes or {}),
+    }
+    for name, ideas in shapes.items():
+        suggest.record(OUTPUT / "journal.csv", panel, name, [i for i in ideas if i["shapes"][0]["status"] == "breakout"])
     lists["momentum"] = suggest.momentum_ideas(panel, MOMENTUM, capital)
     lists["undervalued"] = suggest.undervalued_ideas(panel, UNDERVALUED, capital)
 
     top_lists = dict(lists)
-    lists["chart-patterns"] = shapes[:SHAPES_LISTED]
+    lists |= {name: ideas[:SHAPES_LISTED] for name, ideas in shapes.items()}
 
     typical, accounts, actions = analyst.typical_pe(panel), store.accounts(), store.actions()
     bar = suggest.bar(panel, BAR, capital)
