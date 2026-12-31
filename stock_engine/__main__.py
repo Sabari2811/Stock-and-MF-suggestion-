@@ -97,7 +97,7 @@ def make_suggestions(store: Store, panel, capital: float) -> None:
     keys = json.loads(IND_KEYS.read_text()) if IND_KEYS.exists() else {}
     out["keys"] = {s: keys[s] for s in reviews if s in keys}
     path = OUTPUT / f"suggestions-{out['date']}.json"
-    path.write_text(json.dumps(out, indent=1))
+    path.write_text(json.dumps(out, indent=1, allow_nan=False))  # the dashboard's database refuses NaN
     print(f"\n{out['considered']} liquid stocks considered as of {out['date']}")
     print("\nSUGGESTIONS BAR:", ", ".join(i["symbol"] for i in bar["picks"]) or "nothing to buy, NIFTY is below its 200-day average")
     print("\nTOP PICKS (checks passed)")

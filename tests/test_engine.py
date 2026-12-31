@@ -265,6 +265,9 @@ def test_ideas_carry_levels_and_limit_the_risk(monkeypatch):
     found = suggest.swing_ideas(p, rules, 100_000, only={"S3": {"time": "10:15"}, "S4": {"time": "11:00"}})
     assert {i["symbol"]: i["time"] for i in found} == {"S3": "10:15", "S4": "11:00"}
     assert found[0]["score"] >= found[1]["score"]
+    sig.entry.iloc[-1] = [True, True] + [False] * 4
+    sig.rank.iloc[-1, 1] = np.nan  # listed too recently for a 60-day return
+    assert [i["symbol"] for i in suggest.swing_ideas(p, rules, 100_000)] == ["S0"]
 
 
 def test_journal_records_once_and_tracks_with_backtest_rules(tmp_path):

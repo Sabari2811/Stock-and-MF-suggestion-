@@ -61,7 +61,8 @@ def swing_ideas(p: Panel, rules: SwingRules, capital: float, only: dict | None =
     sig = swing_signals(p, rules)
     day = p.close.index[-1]
     rank = sig.rank.loc[day]
-    chosen = rank[sig.entry.loc[day]] if only is None else rank.reindex(list(only)).dropna()
+    # A stock listed less than 60 sessions ago has no strength to rank by yet, so it waits.
+    chosen = (rank[sig.entry.loc[day]] if only is None else rank.reindex(list(only))).dropna()
     nifty = p.benchmark.iloc[-1] / p.benchmark.iloc[-61] - 1
     ideas = []
     for s in chosen.sort_values(ascending=False).index:
