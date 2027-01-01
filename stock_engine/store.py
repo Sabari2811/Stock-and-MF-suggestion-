@@ -160,6 +160,15 @@ def active_today(client: NseClient) -> list[str]:
     return symbols
 
 
+def usually_active(store: Store, end: date) -> list[str]:
+    """Saved shares that pass the same Rs 12.5 crore bar on a typical recent day. Without them, a
+    liquid stock would get no price, and so leave every list, on one quiet day."""
+    bars = store.bars()
+    bars = bars[bars["date"] >= pd.Timestamp(end - timedelta(days=100))]
+    typical = bars.groupby("symbol").tail(60).groupby("symbol")["value"].median()
+    return list(typical.index[typical >= 12.5e7])
+
+
 def update(store: Store, client: NseClient, start: date, end: date, log=print) -> list[str]:
     """Download whatever is missing between start and end. Returns the stocks covered."""
     # 1. Weekly lists of the 50 most-traded stocks. These define, without hindsight,
@@ -172,7 +181,7 @@ def update(store: Store, client: NseClient, start: date, end: date, log=print) -
         store.save_leaders(reply["date"], reply["stocks"])
     windows = needed_windows(store.leaders(), start, end)
     recent = end - timedelta(days=WARMUP_DAYS)
-    for symbol in active_today(client):
+    for symbol in sorted({*active_today(client), *usually_active(store, end)}):
         first, last = windows.get(symbol, (recent, end))
         windows[symbol] = (min(first, recent), end)
 

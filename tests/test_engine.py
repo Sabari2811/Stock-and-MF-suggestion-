@@ -126,6 +126,14 @@ def test_update_is_incremental_and_reports_errors():
         store._history(fake, "A", date(2024, 1, 1), date(2024, 1, 5))
 
 
+def test_a_liquid_stock_is_still_updated_after_one_quiet_day():
+    s = store.Store(":memory:")
+    for symbol, value in (("LIQUID", 30e7), ("SMALL", 5e7)):
+        s.save_bars(symbol, [dict(date=f"2024-12-{d:02}", series="EQ", open=1, high=1, low=1, close=1, prevClose=1, volume=1,
+                                  totalTradedValue=value if d < 30 else 1e7) for d in range(2, 31)], "2024-12-02", "2024-12-30")
+    assert store.usually_active(s, date(2024, 12, 31)) == ["LIQUID"]
+
+
 def test_client_retries_then_raises(monkeypatch):
     monkeypatch.setattr("time.sleep", lambda s: None)
     c = NseClient(max_per_second=1000, retries=2)
